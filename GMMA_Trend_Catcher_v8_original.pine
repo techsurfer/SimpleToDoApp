@@ -1,0 +1,802 @@
+// ============================================================================
+// GMMA Trend Catcher — v8  (Sell-Priority Edition)
+// ============================================================================
+// Signals GMMA expansion breakouts (bullish & bearish) using a TIERED
+// signal system.  Every filter is ASYMMETRIC: sell-side thresholds are
+// deliberately looser so that exit signals are never suppressed.
+//
+// CORE PHILOSOPHY
+//   "Missing a buy is acceptable — missing a sell is not."
+//
+// v8 CHANGES from v7
+//   1. Asymmetric Filters
+//      Confirmation mode, cooldown, minimum spread, and confirmation-bar
+//      count each have SEPARATE buy/sell settings.  Sell defaults are
+//      aggressive (None confirmation, 1-bar confirm, 0 min spread, 3-bar
+//      cooldown).
+//   2. Sell-Priority Mutual Exclusion
+//      When both BUY and SELL fire on the same bar, SELL always wins.
+//   3. Tier 6 — Momentum Divergence (RSI)
+//      Detects bearish divergence (price higher-high / RSI lower-high)
+//      across two rolling windows — the single best leading sell signal.
+//   4. Tier 7 — Trailing Stop (ATR-based)
+//      After a BUY signal, an ATR trailing stop is armed.  When price
+//      drops below the trailing level a mechanical SELL fires.  The
+//      trailing stop level is plotted on the chart.
+//   5. Sell signals are NEVER suppressed by same-direction deduplication
+//      when Sell-Priority Mode is enabled.
+//   6. Extended sell context: directional context survives TWO bars after
+//      a spread sign flip (v7 used one bar).
+//   7. Sell Urgency scoring: labels show how many tiers agree (e.g.
+//      "SELL [4/8]"), helping the trader gauge conviction.
+//   8. Optional bar coloring by net tier bias (green→red gradient).
+//
+// SIGNAL TIERS
+//   Tier 0 — Signal Reclaim / Failed Breakout   (asymmetric windows)
+//   Tier 1 — Fan Break                          (earliest reversal hint)
+//   Tier 2 — Price vs Short Group               (price crosses short avg)
+//   Tier 3 — Spread Collapse                    (expansion dying)
+//   Tier 4 — Full Group Crossover               (traditional, latest)
+//   Tier 5 — Compression Breakout               (earnings gaps / squeezes)
+//   Tier 6 — Momentum Divergence                (RSI divergence)
+//   Tier 7 — Trailing Stop                      (mechanical ATR exit)
+// ============================================================================
+
+//@version=5
+indicator("GMMA Trend Catcher v8", shorttitle="GMMA TC v8", overlay=true,
+     max_labels_count=500)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  INPUTS                                                                  ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+// ─── GMMA PERIODS ──────────────────────────────────────────────────────────
+grpEma = "GMMA Periods"
+short1 = input.int(3,  "Short 1", group=grpEma, inline="s")
+short2 = input.int(5,  "Short 2", group=grpEma, inline="s")
+short3 = input.int(8,  "Short 3", group=grpEma, inline="s")
+short4 = input.int(10, "Short 4", group=grpEma, inline="s2")
+short5 = input.int(12, "Short 5", group=grpEma, inline="s2")
+short6 = input.int(15, "Short 6", group=grpEma, inline="s2")
+
+long1  = input.int(30, "Long 1",  group=grpEma, inline="l")
+long2  = input.int(35, "Long 2",  group=grpEma, inline="l")
+long3  = input.int(40, "Long 3",  group=grpEma, inline="l")
+long4  = input.int(45, "Long 4",  group=grpEma, inline="l2")
+long5  = input.int(50, "Long 5",  group=grpEma, inline="l2")
+long6  = input.int(60, "Long 6",  group=grpEma, inline="l2")
+
+// ─── SIGNAL TIER ENABLES ───────────────────────────────────────────────────
+grpTier = "Signal Tiers (enable / disable each)"
+useTier0 = input.bool(true,  "Tier 0 — Signal Reclaim / Failed Breakout",  group=grpTier)
+useTier1 = input.bool(true,  "Tier 1 — Fan Break (earliest)",              group=grpTier)
+useTier2 = input.bool(true,  "Tier 2 — Price vs Short Group",              group=grpTier)
+useTier3 = input.bool(true,  "Tier 3 — Spread Collapse",                   group=grpTier)
+useTier4 = input.bool(true,  "Tier 4 — Full Group Crossover",              group=grpTier)
+useTier5 = input.bool(true,  "Tier 5 — Compression Breakout",              group=grpTier)
+useTier6 = input.bool(true,  "Tier 6 — Momentum Divergence (RSI)",         group=grpTier)
+useTier7 = input.bool(true,  "Tier 7 — Trailing Stop (ATR)",               group=grpTier)
+
+// ─── SELL-PRIORITY MASTER TOGGLE ───────────────────────────────────────────
+grpPri = "Sell-Priority Mode"
+sellPriority = input.bool(true, "Enable Sell-Priority Mode",
+     group=grpPri,
+     tooltip="When ON: sell signals bypass cooldown dedup, win mutual " +
+             "exclusion, and use relaxed filters.  Turn OFF for " +
+             "symmetric behaviour.")
+
+// ─── BUY FILTERS (conservative) ────────────────────────────────────────────
+grpBuy = "Buy Filters (conservative)"
+buyConfMode   = input.string("Either", "Buy Confirmation",
+     options=["Volume Only","Structure Break Only","Both Required","Either","None"],
+     group=grpBuy)
+buyConfirmBars   = input.int(2,     "Buy Confirm Bars",        minval=1, maxval=10,  group=grpBuy)
+buyMinSpreadPct  = input.float(0.3, "Buy Min Spread %",        minval=0.0, maxval=10.0, step=0.1, group=grpBuy)
+buyCooldown      = input.int(15,    "Buy Cooldown (bars)",      minval=1, maxval=200, group=grpBuy)
+
+// ─── SELL FILTERS (aggressive) ─────────────────────────────────────────────
+grpSell = "Sell Filters (aggressive — never miss a sell)"
+sellConfMode  = input.string("None", "Sell Confirmation",
+     options=["Volume Only","Structure Break Only","Both Required","Either","None"],
+     group=grpSell)
+sellConfirmBars  = input.int(1,     "Sell Confirm Bars",       minval=1, maxval=10,  group=grpSell)
+sellMinSpreadPct = input.float(0.0, "Sell Min Spread %",       minval=0.0, maxval=10.0, step=0.1, group=grpSell)
+sellCooldown     = input.int(3,     "Sell Cooldown (bars)",    minval=1, maxval=200, group=grpSell)
+
+// ─── TIER 0 TUNING ────────────────────────────────────────────────────────
+grpT0 = "Tier 0 — Signal Reclaim / Failed Breakout"
+buyReclaimWindow  = input.int(6,  "Buy Reclaim Window (bars)",  minval=2, maxval=20, group=grpT0)
+sellReclaimWindow = input.int(12, "Sell Reclaim Window (bars)", minval=2, maxval=30, group=grpT0,
+     tooltip="Longer window for sell reclaim — catches slow failed breakouts")
+reclaimPriceMode  = input.string("Either", "Reclaim Price Check",
+     options=["Close vs Signal Bar","Close vs Short Group","Either"],
+     group=grpT0)
+
+// ─── TIER 3 TUNING ────────────────────────────────────────────────────────
+grpT3 = "Tier 3 — Spread Collapse"
+adaptiveCollapse    = input.bool(true,   "Auto-Adjust by Volatility",    group=grpT3)
+fixedCollapseRate   = input.float(30.0,  "Fixed Collapse % (if auto off)", minval=5.0,  maxval=80.0, step=5.0, group=grpT3)
+collapseBaseline    = input.float(25.0,  "Baseline Collapse %",           minval=10.0, maxval=60.0, step=5.0, group=grpT3)
+collapseSensitivity = input.float(1.0,   "Volatility Sensitivity",        minval=0.2,  maxval=3.0,  step=0.1, group=grpT3)
+spreadPeakLookback  = input.int(10,      "Spread Peak Lookback",          minval=3, maxval=50, group=grpT3)
+atrLen              = input.int(14,      "ATR Length",                     minval=5, maxval=50, group=grpT3)
+atrHistoryLen       = input.int(100,     "ATR History (for ranking)",      minval=20, maxval=500, group=grpT3)
+
+// ─── TIER 5 TUNING ────────────────────────────────────────────────────────
+grpT5 = "Tier 5 — Compression Breakout"
+compThreshold   = input.float(3.0, "Compression Threshold %", minval=0.5, maxval=10.0, step=0.5, group=grpT5)
+compBars        = input.int(10,    "Min Compression Bars",    minval=3, maxval=50, group=grpT5)
+breakoutMultATR = input.float(1.5, "Breakout Move (x ATR)",   minval=0.5, maxval=5.0, step=0.5, group=grpT5)
+
+// ─── TIER 6 TUNING ────────────────────────────────────────────────────────
+grpT6 = "Tier 6 — Momentum Divergence (RSI)"
+rsiLen     = input.int(14,  "RSI Length",             minval=5,  maxval=50,  group=grpT6)
+divLen     = input.int(10,  "Divergence Window",      minval=5,  maxval=30,  group=grpT6,
+     tooltip="Bars in each of the two comparison windows")
+rsiOBLevel = input.int(70,  "RSI Overbought Level",   minval=60, maxval=90,  group=grpT6)
+rsiOSLevel = input.int(30,  "RSI Oversold Level",     minval=10, maxval=40,  group=grpT6)
+
+// ─── TIER 7 TUNING ────────────────────────────────────────────────────────
+grpT7 = "Tier 7 — Trailing Stop"
+trailMultiplier = input.float(2.5, "Trail ATR Multiplier",   minval=0.5, maxval=6.0, step=0.5, group=grpT7,
+     tooltip="Trailing stop = highest high since BUY minus this × ATR")
+trailATRLen     = input.int(14,    "Trail ATR Length",        minval=5,  maxval=50,  group=grpT7)
+
+// ─── VOLUME & STRUCTURE BREAK ──────────────────────────────────────────────
+grpConf = "Volume & Structure Break Settings"
+volLen         = input.int(20,    "Volume SMA Length",     minval=5, maxval=100, group=grpConf)
+volMultiplier  = input.float(1.3, "Volume Multiplier",     minval=1.0, maxval=5.0, step=0.1, group=grpConf)
+swingLookback  = input.int(10,    "Swing Lookback (bars)", minval=3, maxval=50, group=grpConf)
+breakMarginPct = input.float(0.1, "Break Margin %",        minval=0.0, maxval=2.0, step=0.05, group=grpConf)
+
+// ─── DISPLAY ───────────────────────────────────────────────────────────────
+grpDisp = "Display"
+showRibbon      = input.bool(true,  "Show GMMA Ribbon",                    group=grpDisp)
+showGroupAvg    = input.bool(false, "Show Group Averages",                  group=grpDisp)
+showLabels      = input.bool(true,  "Show Signal Labels",                  group=grpDisp)
+showBuyLabels   = input.bool(true,  "Show BUY Labels",                     group=grpDisp, tooltip="Toggle BUY labels on/off. Signal logic is unaffected — only the visual label is hidden.")
+showSellLabels  = input.bool(true,  "Show SELL Labels",                    group=grpDisp, tooltip="Toggle SELL labels on/off. Signal logic is unaffected — only the visual label is hidden.")
+showEmaLabels   = input.bool(true,  "Show EMA Period Labels (right edge)", group=grpDisp)
+showTable       = input.bool(true,  "Show Status Table",                    group=grpDisp)
+showExpansionBg = input.bool(true,  "Highlight Expansion Zones",            group=grpDisp)
+showSwingLevels = input.bool(false, "Show Swing H/L Lines",                 group=grpDisp)
+showTrailStop   = input.bool(true,  "Show Trailing Stop Level",             group=grpDisp)
+showBarColor    = input.bool(false, "Color Bars by Tier Bias",              group=grpDisp)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  CALCULATE EMAs                                                          ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+s1 = ta.ema(close, short1)
+s2 = ta.ema(close, short2)
+s3 = ta.ema(close, short3)
+s4 = ta.ema(close, short4)
+s5 = ta.ema(close, short5)
+s6 = ta.ema(close, short6)
+
+l1 = ta.ema(close, long1)
+l2 = ta.ema(close, long2)
+l3 = ta.ema(close, long3)
+l4 = ta.ema(close, long4)
+l5 = ta.ema(close, long5)
+l6 = ta.ema(close, long6)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  RIBBON PLOTS                                                            ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+shortCol = color.new(color.teal,   60)
+longCol  = color.new(color.orange, 60)
+
+plot(showRibbon ? s1 : na, "Short 1", shortCol, 1)
+plot(showRibbon ? s2 : na, "Short 2", shortCol, 1)
+plot(showRibbon ? s3 : na, "Short 3", shortCol, 1)
+plot(showRibbon ? s4 : na, "Short 4", shortCol, 1)
+plot(showRibbon ? s5 : na, "Short 5", shortCol, 1)
+plot(showRibbon ? s6 : na, "Short 6", shortCol, 1)
+
+plot(showRibbon ? l1 : na, "Long 1", longCol, 1)
+plot(showRibbon ? l2 : na, "Long 2", longCol, 1)
+plot(showRibbon ? l3 : na, "Long 3", longCol, 1)
+plot(showRibbon ? l4 : na, "Long 4", longCol, 1)
+plot(showRibbon ? l5 : na, "Long 5", longCol, 1)
+plot(showRibbon ? l6 : na, "Long 6", longCol, 1)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  GROUP AVERAGES & CORE MEASUREMENTS                                      ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+shortGroup = (s1 + s2 + s3 + s4 + s5 + s6) / 6.0
+longGroup  = (l1 + l2 + l3 + l4 + l5 + l6) / 6.0
+
+plot(showGroupAvg ? shortGroup : na, "Short Avg", color.new(color.teal,   0), 2)
+plot(showGroupAvg ? longGroup  : na, "Long Avg",  color.new(color.orange, 0), 2)
+
+spreadPct    = (shortGroup - longGroup) / close * 100.0
+absSpread    = math.abs(spreadPct)
+isBullSpread = spreadPct > 0
+isBearSpread = spreadPct < 0
+
+// v8: Two-bar lookback for directional context (sell side gets 3 bars)
+wasBull1 = nz(spreadPct[1], spreadPct) > 0
+wasBull2 = nz(spreadPct[2], spreadPct) > 0
+wasBear1 = nz(spreadPct[1], spreadPct) < 0
+wasBear2 = nz(spreadPct[2], spreadPct) < 0
+
+bearContext     = isBullSpread or wasBull1                        // for sell: was recently bull
+bearContextWide = isBullSpread or wasBull1 or wasBull2            // extended 3-bar for sells
+bullContext     = isBearSpread or wasBear1                        // for buy: was recently bear
+
+bullFan = s1 >= s2 and s2 >= s3 and s3 >= s4 and s4 >= s5 and s5 >= s6
+bearFan = s1 <= s2 and s2 <= s3 and s3 <= s4 and s4 <= s5 and s5 <= s6
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  VOLUME & STRUCTURE BREAK                                                ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+avgVol   = ta.sma(volume, volLen)
+volRatio = nz(volume / avgVol, 0.0)
+volOk    = volRatio >= volMultiplier
+
+recentSwingHigh = ta.highest(high, swingLookback)[1]
+recentSwingLow  = ta.lowest(low,  swingLookback)[1]
+bullBreakLevel  = recentSwingHigh * (1.0 + breakMarginPct / 100.0)
+bearBreakLevel  = recentSwingLow  * (1.0 - breakMarginPct / 100.0)
+structBullBreak = close > bullBreakLevel
+structBearBreak = close < bearBreakLevel
+
+plot(showSwingLevels ? recentSwingHigh : na, "Swing High",
+     color.new(color.green, 70), 1, plot.style_stepline)
+plot(showSwingLevels ? recentSwingLow  : na, "Swing Low",
+     color.new(color.red, 70), 1, plot.style_stepline)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  ASYMMETRIC CONFIRMATION                                                 ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+f_conf(_mode, _isBull) =>
+    _volOk          = volOk
+    _structBreak    = _isBull ? structBullBreak : structBearBreak
+    switch _mode
+        "Volume Only"          => _volOk
+        "Structure Break Only" => _structBreak
+        "Both Required"        => _volOk and _structBreak
+        "Either"               => _volOk or _structBreak
+        "None"                 => true
+        => true
+
+confBull = f_conf(buyConfMode,  true)
+confBear = f_conf(sellConfMode, false)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  ATR (shared across tiers)                                               ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+currentATR = ta.atr(atrLen)
+trailATR   = ta.atr(trailATRLen)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 1 — FAN BREAK  (earliest reversal hint)                            ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+var bool wasBullFan = false
+var bool wasBearFan = false
+
+if bullFan
+    wasBullFan := true
+if bearFan
+    wasBearFan := true
+if bearFan
+    wasBullFan := false
+if bullFan
+    wasBearFan := false
+
+t1BearRaw = useTier1 and wasBullFan and not bullFan
+     and (sellPriority ? bearContextWide : bearContext)
+     and absSpread >= sellMinSpreadPct
+t1BullRaw = useTier1 and wasBearFan and not bearFan
+     and bullContext
+     and absSpread >= buyMinSpreadPct
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 2 — PRICE vs SHORT GROUP                                           ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+t2BearRaw = useTier2 and close < shortGroup and close[1] >= shortGroup[1]
+     and (sellPriority ? bearContextWide : bearContext)
+     and absSpread >= sellMinSpreadPct
+t2BullRaw = useTier2 and close > shortGroup and close[1] <= shortGroup[1]
+     and bullContext
+     and absSpread >= buyMinSpreadPct
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 3 — SPREAD COLLAPSE  (expansion dying)                             ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+peakBullSpread   = ta.highest(spreadPct,  spreadPeakLookback)
+troughBearSpread = ta.lowest(spreadPct,   spreadPeakLookback)
+
+bullCollapseRatio = peakBullSpread   > 0 ? (peakBullSpread   - spreadPct) / peakBullSpread   * 100.0 : 0.0
+bearCollapseRatio = troughBearSpread < 0 ? (troughBearSpread - spreadPct) / troughBearSpread * 100.0 : 0.0
+
+atrPct    = currentATR / close * 100.0
+atrPctSMA = ta.sma(atrPct, atrHistoryLen)
+volRank   = atrPctSMA > 0 ? math.max(0.4, math.min(2.5, atrPct / atrPctSMA)) : 1.0
+
+adaptiveRate       = collapseBaseline * math.pow(volRank, collapseSensitivity)
+spreadCollapseRate = adaptiveCollapse ? adaptiveRate : fixedCollapseRate
+
+t3BearRaw = useTier3
+     and bullCollapseRatio >= spreadCollapseRate
+     and peakBullSpread >= sellMinSpreadPct
+t3BullRaw = useTier3
+     and bearCollapseRatio >= spreadCollapseRate
+     and math.abs(troughBearSpread) >= buyMinSpreadPct
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 4 — FULL GROUP CROSSOVER  (traditional, latest)                    ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+rawBullCross = ta.crossover(shortGroup,  longGroup)
+rawBearCross = ta.crossunder(shortGroup, longGroup)
+
+var int bullHoldCount = 0
+var int bearHoldCount = 0
+
+if rawBullCross
+    bullHoldCount := 1
+else if bullHoldCount > 0 and shortGroup > longGroup
+    bullHoldCount += 1
+else if shortGroup <= longGroup
+    bullHoldCount := 0
+
+if rawBearCross
+    bearHoldCount := 1
+else if bearHoldCount > 0 and shortGroup < longGroup
+    bearHoldCount += 1
+else if shortGroup >= longGroup
+    bearHoldCount := 0
+
+t4BullRaw = useTier4 and bullHoldCount == buyConfirmBars
+t4BearRaw = useTier4 and bearHoldCount == sellConfirmBars
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 5 — COMPRESSION BREAKOUT                                           ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+emaMax = math.max(s1, math.max(s2, math.max(s3, math.max(s4, math.max(s5,
+         math.max(s6, math.max(l1, math.max(l2, math.max(l3, math.max(l4,
+         math.max(l5, l6)))))))))))
+emaMin = math.min(s1, math.min(s2, math.min(s3, math.min(s4, math.min(s5,
+         math.min(s6, math.min(l1, math.min(l2, math.min(l3, math.min(l4,
+         math.min(l5, l6)))))))))))
+emaMid = (emaMax + emaMin) / 2.0
+
+compRange    = (emaMax - emaMin) / emaMid * 100.0
+isCompressed = compRange <= compThreshold
+
+var int compCount = 0
+compCount := isCompressed ? compCount + 1 : 0
+
+var bool wasCompressed = false
+if compCount >= compBars
+    wasCompressed := true
+
+var int barsSinceComp = 0
+barsSinceComp := isCompressed ? 0 : barsSinceComp + 1
+
+recentlyCompressed = wasCompressed and barsSinceComp <= 3
+compressionReady   = (isCompressed and compCount >= compBars) or recentlyCompressed
+
+bullBreakoutT5 = close > emaMax and (close - emaMax) >= currentATR * breakoutMultATR
+bearBreakoutT5 = close < emaMin and (emaMin - close) >= currentATR * breakoutMultATR
+
+t5BullRaw = useTier5 and compressionReady and bullBreakoutT5
+t5BearRaw = useTier5 and compressionReady and bearBreakoutT5
+
+if t5BullRaw or t5BearRaw
+    wasCompressed := false
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 6 — MOMENTUM DIVERGENCE (RSI)                                      ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+rsiVal = ta.rsi(close, rsiLen)
+
+// Two-window comparison: [divLen..2*divLen-1] vs [0..divLen-1]
+highNow  = ta.highest(high,   divLen)
+highPrev = ta.highest(high[divLen], divLen)
+lowNow   = ta.lowest(low,    divLen)
+lowPrev  = ta.lowest(low[divLen],  divLen)
+
+rsiHighNow  = ta.highest(rsiVal, divLen)
+rsiHighPrev = ta.highest(rsiVal[divLen], divLen)
+rsiLowNow   = ta.lowest(rsiVal,  divLen)
+rsiLowPrev  = ta.lowest(rsiVal[divLen],  divLen)
+
+// Bearish divergence: price higher-high but RSI lower-high
+bearishDiv = highNow > highPrev and rsiHighNow < rsiHighPrev and rsiVal > rsiOSLevel
+
+// Bullish divergence: price lower-low but RSI higher-low
+bullishDiv = lowNow < lowPrev and rsiLowNow > rsiLowPrev and rsiVal < rsiOBLevel
+
+// Additional gate: bearish div is stronger near overbought, but we don't
+// require it — catching the divergence early matters more for sells.
+t6BearRaw = useTier6 and bearishDiv and close < shortGroup
+t6BullRaw = useTier6 and bullishDiv and close > shortGroup
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 7 — TRAILING STOP (ATR-based)                                      ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+// State is updated AFTER final signals, but raw trigger is computed here
+// using state from the previous bar.
+
+var float trailHighest   = na
+var float trailStopLevel = na
+var bool  trailIsActive  = false
+
+t7BearRaw = false
+if useTier7 and trailIsActive
+    trailHighest   := math.max(nz(trailHighest, high), high)
+    trailStopLevel := trailHighest - trailATR * trailMultiplier
+    if close < trailStopLevel
+        t7BearRaw     := true
+        trailIsActive := false
+
+// Trail stop plot is placed after final signals section for correct state
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER 0 — SIGNAL RECLAIM / FAILED BREAKOUT                               ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+var int   lastSigBar   = na
+var float lastSigClose = na
+var int   lastSigDir   = 0    // 1 = buy, -1 = sell
+
+barsSinceSig = na(lastSigBar) ? 999 : (bar_index - lastSigBar)
+
+priceAboveShortGrp = close > shortGroup
+priceBelowShortGrp = close < shortGroup
+priceAboveSigBar   = not na(lastSigClose) and close > lastSigClose
+priceBelowSigBar   = not na(lastSigClose) and close < lastSigClose
+
+bullReclaimPrice = switch reclaimPriceMode
+    "Close vs Signal Bar"  => priceAboveSigBar
+    "Close vs Short Group" => priceAboveShortGrp
+    "Either"               => priceAboveSigBar or priceAboveShortGrp
+    => priceAboveSigBar
+
+bearReclaimPrice = switch reclaimPriceMode
+    "Close vs Signal Bar"  => priceBelowSigBar
+    "Close vs Short Group" => priceBelowShortGrp
+    "Either"               => priceBelowSigBar or priceBelowShortGrp
+    => priceBelowSigBar
+
+t0BullRaw = useTier0 and lastSigDir == -1
+     and barsSinceSig >= 1 and barsSinceSig <= buyReclaimWindow
+     and bullReclaimPrice
+t0BearRaw = useTier0 and lastSigDir == 1
+     and barsSinceSig >= 1 and barsSinceSig <= sellReclaimWindow
+     and bearReclaimPrice
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  AGGREGATE + SELL-PRIORITY DEDUPLICATION                                  ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+anyBullRaw = (t0BullRaw or t1BullRaw or t2BullRaw or t3BullRaw
+     or t4BullRaw or t5BullRaw or t6BullRaw) and confBull
+anyBearRaw = (t0BearRaw or t1BearRaw or t2BearRaw or t3BearRaw
+     or t4BearRaw or t5BearRaw or t6BearRaw or t7BearRaw) and confBear
+
+var int lastSignalDir    = 0
+var int lastBullSigBar   = na
+var int lastBearSigBar   = na
+
+bullReady = na(lastBullSigBar) or (bar_index - lastBullSigBar) >= buyCooldown
+bearReady = na(lastBearSigBar) or (bar_index - lastBearSigBar) >= sellCooldown
+
+rawFinalBull = anyBullRaw and (lastSignalDir != 1  or bullReady)
+
+// v8: sell-priority mode bypasses cooldown dedup entirely for sells
+rawFinalBear = anyBearRaw and (sellPriority or lastSignalDir != -1 or bearReady)
+
+// v8: sell always wins mutual exclusion when sell-priority is on
+bothFire  = rawFinalBull and rawFinalBear
+finalBull = rawFinalBull and not (bothFire and (sellPriority or close < open))
+finalBear = rawFinalBear and not (bothFire and not sellPriority and close >= open)
+
+// Update Tier 0 tracking
+if finalBull or finalBear
+    lastSigBar   := bar_index
+    lastSigClose := close
+    lastSigDir   := finalBull ? 1 : -1
+
+if finalBull
+    lastSignalDir  := 1
+    lastBullSigBar := bar_index
+if finalBear
+    lastSignalDir  := -1
+    lastBearSigBar := bar_index
+
+// Reset after full crossover in opposite direction
+if rawBullCross and lastSignalDir == -1
+    lastSignalDir := 0
+if rawBearCross and lastSignalDir == 1
+    lastSignalDir := 0
+
+// Update Tier 7 trailing stop state AFTER final signals
+if finalBull and not trailIsActive
+    trailIsActive  := true
+    trailHighest   := high
+    trailStopLevel := high - trailATR * trailMultiplier
+if finalBear
+    trailIsActive  := false
+    trailHighest   := na
+    trailStopLevel := na
+
+plot(showTrailStop and trailIsActive ? trailStopLevel : na, "Trail Stop",
+     color.new(color.fuchsia, 20), 2, plot.style_stepline)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  URGENCY SCORING                                                         ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+sellUrgency = 0
+sellUrgency += t0BearRaw ? 1 : 0
+sellUrgency += t1BearRaw ? 1 : 0
+sellUrgency += t2BearRaw ? 1 : 0
+sellUrgency += t3BearRaw ? 1 : 0
+sellUrgency += t4BearRaw ? 1 : 0
+sellUrgency += t5BearRaw ? 1 : 0
+sellUrgency += t6BearRaw ? 1 : 0
+sellUrgency += t7BearRaw ? 1 : 0
+
+buyUrgency = 0
+buyUrgency += t0BullRaw ? 1 : 0
+buyUrgency += t1BullRaw ? 1 : 0
+buyUrgency += t2BullRaw ? 1 : 0
+buyUrgency += t3BullRaw ? 1 : 0
+buyUrgency += t4BullRaw ? 1 : 0
+buyUrgency += t5BullRaw ? 1 : 0
+buyUrgency += t6BullRaw ? 1 : 0
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  TIER TAG BUILDERS                                                       ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+f_tierTagBull() =>
+    string t = ""
+    t := t0BullRaw ? t + "T0 " : t
+    t := t1BullRaw ? t + "T1 " : t
+    t := t2BullRaw ? t + "T2 " : t
+    t := t3BullRaw ? t + "T3 " : t
+    t := t4BullRaw ? t + "T4 " : t
+    t := t5BullRaw ? t + "T5 " : t
+    t := t6BullRaw ? t + "T6 " : t
+    t
+
+f_tierTagBear() =>
+    string t = ""
+    t := t0BearRaw ? t + "T0 " : t
+    t := t1BearRaw ? t + "T1 " : t
+    t := t2BearRaw ? t + "T2 " : t
+    t := t3BearRaw ? t + "T3 " : t
+    t := t4BearRaw ? t + "T4 " : t
+    t := t5BearRaw ? t + "T5 " : t
+    t := t6BearRaw ? t + "T6 " : t
+    t := t7BearRaw ? t + "T7 " : t
+    t
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  EXPANSION STATE                                                         ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+bullExpansion = shortGroup > longGroup and bullFan and absSpread >= buyMinSpreadPct
+bearExpansion = shortGroup < longGroup and bearFan and absSpread >= sellMinSpreadPct
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  VISUALS                                                                 ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+// ─── Expansion background ──────────────────────────────────────────────────
+bgcolor(showExpansionBg and bullExpansion ? color.new(color.green, 92) : na,
+     title="Bull Expansion")
+bgcolor(showExpansionBg and bearExpansion ? color.new(color.red, 92) : na,
+     title="Bear Expansion")
+
+// ─── Bar coloring by net tier bias ─────────────────────────────────────────
+netBias = buyUrgency - sellUrgency
+barcolor(showBarColor and netBias >=  3 ? color.new(color.lime,  0)  :
+     showBarColor and netBias ==  2 ? color.new(color.green, 20) :
+     showBarColor and netBias ==  1 ? color.new(color.green, 50) :
+     showBarColor and netBias == -1 ? color.new(color.red,   50) :
+     showBarColor and netBias == -2 ? color.new(color.red,   20) :
+     showBarColor and netBias <= -3 ? color.new(color.red,    0) :
+     na, title="Tier Bias Bars")
+
+// ─── Sell warning (pre-signal heads-up when 2+ tiers are bearish) ─────────
+sellWarning = sellUrgency >= 2 and not finalBear
+plotshape(showLabels and showSellLabels and sellWarning, "Sell Warning",
+     shape.triangledown, location.abovebar,
+     color.new(color.orange, 20), size=size.tiny)
+
+// ─── BUY / SELL labels with urgency ────────────────────────────────────────
+if showLabels and showBuyLabels and finalBull
+    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " + str.tostring(volRatio, "#.#") + "x | RSI: " + str.tostring(rsiVal, "#.#")
+    label.new(bar_index, low, "BUY [" + str.tostring(buyUrgency) + "/7]\n" + f_tierTagBull(), style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small, tooltip=_tip)
+
+if showLabels and showSellLabels and finalBear
+    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " + str.tostring(volRatio, "#.#") + "x | RSI: " + str.tostring(rsiVal, "#.#")
+    _urgColor = sellUrgency >= 4 ? color.maroon : sellUrgency >= 2 ? color.red : color.new(color.red, 30)
+    label.new(bar_index, high, "SELL [" + str.tostring(sellUrgency) + "/8]\n" + f_tierTagBear(), style=label.style_label_down, color=_urgColor, textcolor=color.white, size=size.small, tooltip=_tip)
+
+// ─── EMA period labels (right edge) ────────────────────────────────────────
+if showEmaLabels and barstate.islast
+    label.new(bar_index+2, s1, str.tostring(short1), style=label.style_none, textcolor=color.teal,   size=size.tiny)
+    label.new(bar_index+2, s2, str.tostring(short2), style=label.style_none, textcolor=color.teal,   size=size.tiny)
+    label.new(bar_index+2, s3, str.tostring(short3), style=label.style_none, textcolor=color.teal,   size=size.tiny)
+    label.new(bar_index+2, s4, str.tostring(short4), style=label.style_none, textcolor=color.teal,   size=size.tiny)
+    label.new(bar_index+2, s5, str.tostring(short5), style=label.style_none, textcolor=color.teal,   size=size.tiny)
+    label.new(bar_index+2, s6, str.tostring(short6), style=label.style_none, textcolor=color.teal,   size=size.tiny)
+    label.new(bar_index+2, l1, str.tostring(long1),  style=label.style_none, textcolor=color.orange, size=size.tiny)
+    label.new(bar_index+2, l2, str.tostring(long2),  style=label.style_none, textcolor=color.orange, size=size.tiny)
+    label.new(bar_index+2, l3, str.tostring(long3),  style=label.style_none, textcolor=color.orange, size=size.tiny)
+    label.new(bar_index+2, l4, str.tostring(long4),  style=label.style_none, textcolor=color.orange, size=size.tiny)
+    label.new(bar_index+2, l5, str.tostring(long5),  style=label.style_none, textcolor=color.orange, size=size.tiny)
+    label.new(bar_index+2, l6, str.tostring(long6),  style=label.style_none, textcolor=color.orange, size=size.tiny)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  STATUS TABLE                                                            ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+if showTable and barstate.islast
+    var table tbl = table.new(position.top_right, 2, 18, border_width=1, border_color=color.gray, bgcolor=color.new(color.black, 10))
+    table.cell(tbl, 0, 0, "Metric", text_color=color.white, bgcolor=color.new(color.gray, 50), text_size=size.small)
+    table.cell(tbl, 1, 0, "Value", text_color=color.white, bgcolor=color.new(color.gray, 50), text_size=size.small)
+    // Row 1 — Spread
+    table.cell(tbl, 0, 1, "Spread %", text_color=color.white, text_size=size.small)
+    _sprC = spreadPct > 0 ? color.lime : spreadPct < 0 ? color.red : color.gray
+    table.cell(tbl, 1, 1, str.tostring(spreadPct, "#.##") + "%", text_color=_sprC, text_size=size.small)
+    // Row 2 — Direction
+    _dirText = bullExpansion ? "BULL EXP" : bearExpansion ? "BEAR EXP" : isBullSpread ? "Bullish" : isBearSpread ? "Bearish" : "Flat"
+    _dirColor = bullExpansion ? color.lime : bearExpansion ? color.red : isBullSpread ? color.new(color.green, 40) : isBearSpread ? color.new(color.red, 40) : color.gray
+    table.cell(tbl, 0, 2, "Direction", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 2, _dirText, text_color=_dirColor, text_size=size.small)
+    // Row 3 — Fan
+    table.cell(tbl, 0, 3, "Fan State", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 3, bullFan ? "BULL FAN" : bearFan ? "BEAR FAN" : "BROKEN", text_color=bullFan ? color.lime : bearFan ? color.red : color.yellow, text_size=size.small)
+    // Row 4 — Volume
+    table.cell(tbl, 0, 4, "Volume", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 4, str.tostring(volRatio, "#.#") + "x avg", text_color=volOk ? color.lime : color.orange, text_size=size.small)
+    // Row 5 — Structure Break
+    table.cell(tbl, 0, 5, "Struct Break", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 5, structBullBreak ? "BULL BK" : structBearBreak ? "BEAR BK" : "NO", text_color=structBullBreak ? color.lime : structBearBreak ? color.red : color.gray, text_size=size.small)
+    // Row 6 — RSI
+    _rsiCol = rsiVal > rsiOBLevel ? color.red : rsiVal < rsiOSLevel ? color.lime : color.gray
+    table.cell(tbl, 0, 6, "RSI", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 6, str.tostring(rsiVal, "#.#"), text_color=_rsiCol, text_size=size.small)
+    // Row 7 — Volatility
+    _volLabel = adaptiveCollapse ? str.tostring(atrPct, "#.##") + "% ATR | Rank " + str.tostring(volRank, "#.#") + "x | Thresh " + str.tostring(spreadCollapseRate, "#.#") + "%" : "Fixed " + str.tostring(fixedCollapseRate, "#") + "%"
+    _volLCol = volRank > 1.3 ? color.orange : volRank < 0.7 ? color.aqua : color.gray
+    table.cell(tbl, 0, 7, "Volatility", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 7, _volLabel, text_color=adaptiveCollapse ? _volLCol : color.gray, text_size=size.small)
+    // Row 8 — T0
+    _rw = math.max(buyReclaimWindow, sellReclaimWindow)
+    _t0T = t0BullRaw ? "BUY (reclaim)" : t0BearRaw ? "SELL (failed)" : barsSinceSig <= _rw and lastSigDir != 0 ? "Watch " + str.tostring(_rw - barsSinceSig) + " bars" : "--"
+    _t0C = t0BullRaw ? color.lime : t0BearRaw ? color.red : barsSinceSig <= _rw ? color.yellow : color.gray
+    table.cell(tbl, 0, 8, "T0 Reclaim", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 8, useTier0 ? _t0T : "OFF", text_color=useTier0 ? _t0C : color.gray, text_size=size.small)
+    // Row 9 — T1
+    _t1T = t1BearRaw ? "SELL" : t1BullRaw ? "BUY" : wasBullFan ? "Bull fan OK" : wasBearFan ? "Bear fan OK" : "No fan"
+    _t1C = t1BearRaw ? color.red : t1BullRaw ? color.lime : color.gray
+    table.cell(tbl, 0, 9, "T1 Fan Break", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 9, useTier1 ? _t1T : "OFF", text_color=useTier1 ? _t1C : color.gray, text_size=size.small)
+    // Row 10 — T2
+    _t2T = t2BearRaw ? "SELL" : t2BullRaw ? "BUY" : close > shortGroup ? "Above" : "Below"
+    _t2C = t2BearRaw ? color.red : t2BullRaw ? color.lime : color.gray
+    table.cell(tbl, 0, 10, "T2 Price Cross", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 10, useTier2 ? _t2T : "OFF", text_color=useTier2 ? _t2C : color.gray, text_size=size.small)
+    // Row 11 — T3
+    _t3Pct = isBullSpread ? bullCollapseRatio : bearCollapseRatio
+    _t3Thr = str.tostring(spreadCollapseRate, "#.#")
+    _t3T = t3BearRaw ? "SELL " + str.tostring(_t3Pct, "#") + "%" : t3BullRaw ? "BUY " + str.tostring(_t3Pct, "#") + "%" : str.tostring(_t3Pct, "#") + "/" + _t3Thr + "%"
+    _t3C = t3BearRaw ? color.red : t3BullRaw ? color.lime : _t3Pct > spreadCollapseRate * 0.6 ? color.yellow : color.gray
+    table.cell(tbl, 0, 11, "T3 Spread Coll", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 11, useTier3 ? _t3T : "OFF", text_color=useTier3 ? _t3C : color.gray, text_size=size.small)
+    // Row 12 — T4
+    _t4T = t4BearRaw ? "SELL" : t4BullRaw ? "BUY" : shortGroup > longGroup ? "Bull hold " + str.tostring(bullHoldCount) : "Bear hold " + str.tostring(bearHoldCount)
+    _t4C = t4BearRaw ? color.red : t4BullRaw ? color.lime : color.gray
+    table.cell(tbl, 0, 12, "T4 Full Cross", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 12, useTier4 ? _t4T : "OFF", text_color=useTier4 ? _t4C : color.gray, text_size=size.small)
+    // Row 13 — T5
+    _t5T = t5BullRaw ? "BUY " + str.tostring(compRange, "#.#") + "%" : t5BearRaw ? "SELL " + str.tostring(compRange, "#.#") + "%" : isCompressed ? "Comp " + str.tostring(compCount) + "/" + str.tostring(compBars) : recentlyCompressed ? "Ready" : str.tostring(compRange, "#.#") + "% (>" + str.tostring(compThreshold, "#") + "%)"
+    _t5C = t5BullRaw ? color.lime : t5BearRaw ? color.red : isCompressed ? color.aqua : recentlyCompressed ? color.yellow : color.gray
+    table.cell(tbl, 0, 13, "T5 Comp Brkout", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 13, useTier5 ? _t5T : "OFF", text_color=useTier5 ? _t5C : color.gray, text_size=size.small)
+    // Row 14 — T6
+    _t6T = t6BearRaw ? "BEAR DIV" : t6BullRaw ? "BULL DIV" : bearishDiv ? "Bear div (wait)" : bullishDiv ? "Bull div (wait)" : "--"
+    _t6C = t6BearRaw ? color.red : t6BullRaw ? color.lime : bearishDiv ? color.yellow : bullishDiv ? color.yellow : color.gray
+    table.cell(tbl, 0, 14, "T6 Divergence", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 14, useTier6 ? _t6T : "OFF", text_color=useTier6 ? _t6C : color.gray, text_size=size.small)
+    // Row 15 — T7
+    _t7T = t7BearRaw ? "SELL (trail hit)" : trailIsActive ? "Active @ " + str.tostring(trailStopLevel, "#.##") : "Inactive"
+    _t7C = t7BearRaw ? color.red : trailIsActive ? color.aqua : color.gray
+    table.cell(tbl, 0, 15, "T7 Trail Stop", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 15, useTier7 ? _t7T : "OFF", text_color=useTier7 ? _t7C : color.gray, text_size=size.small)
+    // Row 16 — Sell Urgency
+    _suC = sellUrgency >= 4 ? color.red : sellUrgency >= 2 ? color.orange : sellUrgency >= 1 ? color.yellow : color.gray
+    table.cell(tbl, 0, 16, "Sell Urgency", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 16, str.tostring(sellUrgency) + " / 8 tiers", text_color=_suC, text_size=size.small)
+    // Row 17 — Final Signal
+    _sigSt = finalBull ? "BUY SIGNAL" : finalBear ? "SELL SIGNAL" : bullExpansion ? "Bull Trend" : bearExpansion ? "Bear Trend" : "No Signal"
+    _sigCo = finalBull ? color.lime : finalBear ? color.red : bullExpansion ? color.new(color.green, 40) : bearExpansion ? color.new(color.red, 40) : color.gray
+    _sigBg = finalBull ? color.new(color.lime, 80) : finalBear ? color.new(color.red, 80) : na
+    table.cell(tbl, 0, 17, "Signal", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 17, _sigSt, text_color=_sigCo, bgcolor=_sigBg, text_size=size.small)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  HIDDEN PLOTS (for alerts & external use)                                ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+plot(finalBull ? 1 : 0,       "Bull Signal",   display=display.none)
+plot(finalBear ? 1 : 0,       "Bear Signal",   display=display.none)
+plot(spreadPct,                "Spread Pct",    display=display.none)
+plot(volRatio,                 "Vol Ratio",     display=display.none)
+plot(spreadCollapseRate,       "T3 Threshold",  display=display.none)
+plot(volRank,                  "Vol Rank",      display=display.none)
+plot(rsiVal,                   "RSI",           display=display.none)
+plot(sellUrgency * 1.0,       "Sell Urgency",  display=display.none)
+plot(buyUrgency * 1.0,        "Buy Urgency",   display=display.none)
+plot(barsSinceSig > 100 ? 0 : barsSinceSig, "Bars Since Sig", display=display.none)
+plot(compRange,                "Comp Range",    display=display.none)
+plot(trailIsActive ? nz(trailStopLevel, 0) : 0, "Trail Level", display=display.none)
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  ALERTS                                                                  ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+alertcondition(finalBull,
+     title="GMMA BUY Signal",
+     message='{{ticker}} — GMMA BUY [{{plot("Buy Urgency")}}/7] | ' +
+             'Spread: {{plot("Spread Pct")}}% | Vol: {{plot("Vol Ratio")}}x | ' +
+             'RSI: {{plot("RSI")}}')
+
+alertcondition(finalBear,
+     title="GMMA SELL Signal",
+     message='{{ticker}} — GMMA SELL [{{plot("Sell Urgency")}}/8] | ' +
+             'Spread: {{plot("Spread Pct")}}% | Vol: {{plot("Vol Ratio")}}x | ' +
+             'RSI: {{plot("RSI")}}')
+
+alertcondition(finalBear and sellUrgency >= 3,
+     title="GMMA HIGH-URGENCY SELL",
+     message='{{ticker}} — HIGH-URGENCY SELL [{{plot("Sell Urgency")}}/8] | ' +
+             'Spread: {{plot("Spread Pct")}}% | Vol: {{plot("Vol Ratio")}}x | ' +
+             'RSI: {{plot("RSI")}} — Multiple tiers confirm!')
+
+alertcondition(sellUrgency >= 2 and not finalBear,
+     title="GMMA Sell Warning (pre-signal)",
+     message='{{ticker}} — SELL WARNING: {{plot("Sell Urgency")}} tiers bearish but ' +
+             'no final signal yet. Watch closely!')
