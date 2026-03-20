@@ -693,26 +693,15 @@ plotshape(showLabels and sellWarning, "Sell Warning",
 
 // ─── BUY / SELL labels with urgency ────────────────────────────────────────
 if showLabels and finalBull
-    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " +
-         str.tostring(volRatio, "#.#") + "x | RSI: " +
-         str.tostring(rsiVal, "#.#")
-    label.new(bar_index, low,
-         "BUY [" + str.tostring(buyUrgency) + "/7]\n" +
-         f_tierTagBull(),
-         style=label.style_label_up, color=color.lime,
-         textcolor=color.black, size=size.small, tooltip=_tip)
+    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " + str.tostring(volRatio, "#.#") + "x | RSI: " + str.tostring(rsiVal, "#.#")
+    _txt = "BUY [" + str.tostring(buyUrgency) + "/7]\n" + f_tierTagBull()
+    label.new(bar_index, low, _txt, style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small, tooltip=_tip)
 
 if showLabels and finalBear
-    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " +
-         str.tostring(volRatio, "#.#") + "x | RSI: " +
-         str.tostring(rsiVal, "#.#")
-    _urgColor = sellUrgency >= 4 ? color.maroon :
-         sellUrgency >= 2 ? color.red : color.new(color.red, 30)
-    label.new(bar_index, high,
-         "SELL [" + str.tostring(sellUrgency) + "/8]\n" +
-         f_tierTagBear(),
-         style=label.style_label_down, color=_urgColor,
-         textcolor=color.white, size=size.small, tooltip=_tip)
+    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " + str.tostring(volRatio, "#.#") + "x | RSI: " + str.tostring(rsiVal, "#.#")
+    _urgColor = sellUrgency >= 4 ? color.maroon : sellUrgency >= 2 ? color.red : color.new(color.red, 30)
+    _txt = "SELL [" + str.tostring(sellUrgency) + "/8]\n" + f_tierTagBear()
+    label.new(bar_index, high, _txt, style=label.style_label_down, color=_urgColor, textcolor=color.white, size=size.small, tooltip=_tip)
 
 // ─── EMA period labels (right edge) ────────────────────────────────────────
 if showEmaLabels and barstate.islast
@@ -735,184 +724,109 @@ if showEmaLabels and barstate.islast
 // ╚═══════════════════════════════════════════════════════════════════════════╝
 
 if showTable and barstate.islast
-    var table tbl = table.new(position.top_right, 2, 20,
-         border_width=1, border_color=color.gray,
-         bgcolor=color.new(color.black, 10))
-
-    table.cell(tbl, 0, 0, "Metric",
-         text_color=color.white, bgcolor=color.new(color.gray,50), text_size=size.small)
-    table.cell(tbl, 1, 0, "Value",
-         text_color=color.white, bgcolor=color.new(color.gray,50), text_size=size.small)
-
-    // Row 1 — Signal Mode + Position State
-    table.cell(tbl, 0, 1, "Signal Mode", text_color=color.white, text_size=size.small)
+    var table tbl = table.new(position.top_right, 2, 20, border_width=1, border_color=color.gray, bgcolor=color.new(color.black, 10))
+    table.cell(tbl, 0, 0, "Metric", text_color=color.white, bgcolor=color.new(color.gray, 50), text_size=size.small)
+    table.cell(tbl, 1, 0, "Value", text_color=color.white, bgcolor=color.new(color.gray, 50), text_size=size.small)
+    // Row 1 — Signal Mode
     _modeT = signalToggle ? "TOGGLE" : "Cooldown"
-    _posT  = lastSignalDir == 1 ? " | LONG" : lastSignalDir == -1 ? " | SHORT" : " | Neutral"
-    _posC  = lastSignalDir == 1 ? color.lime : lastSignalDir == -1 ? color.red : color.gray
+    _posT = lastSignalDir == 1 ? " | LONG" : lastSignalDir == -1 ? " | SHORT" : " | Neutral"
+    _posC = lastSignalDir == 1 ? color.lime : lastSignalDir == -1 ? color.red : color.gray
+    table.cell(tbl, 0, 1, "Signal Mode", text_color=color.white, text_size=size.small)
     table.cell(tbl, 1, 1, _modeT + _posT, text_color=_posC, text_size=size.small)
-
     // Row 2 — Spread
+    _sprC = spreadPct > 0 ? color.lime : spreadPct < 0 ? color.red : color.gray
     table.cell(tbl, 0, 2, "Spread %", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 2, str.tostring(spreadPct, "#.##") + "%",
-         text_color=spreadPct > 0 ? color.lime : spreadPct < 0 ? color.red : color.gray,
-         text_size=size.small)
-
+    table.cell(tbl, 1, 2, str.tostring(spreadPct, "#.##") + "%", text_color=_sprC, text_size=size.small)
     // Row 3 — Direction
+    _dirText = bullExpansion ? "BULL EXP" : bearExpansion ? "BEAR EXP" : isBullSpread ? "Bullish" : isBearSpread ? "Bearish" : "Flat"
+    _dirColor = bullExpansion ? color.lime : bearExpansion ? color.red : isBullSpread ? color.new(color.green, 40) : isBearSpread ? color.new(color.red, 40) : color.gray
     table.cell(tbl, 0, 3, "Direction", text_color=color.white, text_size=size.small)
-    _dirText  = bullExpansion ? "BULL EXP" : bearExpansion ? "BEAR EXP" :
-         isBullSpread ? "Bullish" : isBearSpread ? "Bearish" : "Flat"
-    _dirColor = bullExpansion ? color.lime : bearExpansion ? color.red :
-         isBullSpread ? color.new(color.green,40) :
-         isBearSpread ? color.new(color.red,40) : color.gray
     table.cell(tbl, 1, 3, _dirText, text_color=_dirColor, text_size=size.small)
-
-    // Row 4 — Fan State (short + long)
-    table.cell(tbl, 0, 4, "Fan State", text_color=color.white, text_size=size.small)
+    // Row 4 — Fan State
     _fanShort = bullFan ? "S:BULL" : bearFan ? "S:BEAR" : "S:BROKEN"
-    _fanLong  = longBullFan ? " L:BULL" : longBearFan ? " L:BEAR" : " L:BROKEN"
-    _fanC     = longBullFan and bullFan ? color.lime :
-         longBearFan and bearFan ? color.red :
-         not bullFan and not bearFan ? color.yellow : color.orange
+    _fanLong = longBullFan ? " L:BULL" : longBearFan ? " L:BEAR" : " L:BROKEN"
+    _fanC = longBullFan and bullFan ? color.lime : longBearFan and bearFan ? color.red : not bullFan and not bearFan ? color.yellow : color.orange
+    table.cell(tbl, 0, 4, "Fan State", text_color=color.white, text_size=size.small)
     table.cell(tbl, 1, 4, _fanShort + _fanLong, text_color=_fanC, text_size=size.small)
-
     // Row 5 — Volume
     table.cell(tbl, 0, 5, "Volume", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 5,
-         str.tostring(volRatio, "#.#") + "x avg",
-         text_color=volOk ? color.lime : color.orange, text_size=size.small)
-
+    table.cell(tbl, 1, 5, str.tostring(volRatio, "#.#") + "x avg", text_color=volOk ? color.lime : color.orange, text_size=size.small)
     // Row 6 — RSI
-    table.cell(tbl, 0, 6, "RSI", text_color=color.white, text_size=size.small)
     _rsiCol = rsiVal > rsiOBLevel ? color.red : rsiVal < rsiOSLevel ? color.lime : color.gray
-    table.cell(tbl, 1, 6, str.tostring(rsiVal, "#.#"),
-         text_color=_rsiCol, text_size=size.small)
-
+    table.cell(tbl, 0, 6, "RSI", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 6, str.tostring(rsiVal, "#.#"), text_color=_rsiCol, text_size=size.small)
     // Row 7 — Volatility
-    table.cell(tbl, 0, 7, "Volatility", text_color=color.white, text_size=size.small)
-    _volLabel = adaptiveCollapse
-         ? str.tostring(atrPct, "#.##") + "% ATR | Rank " +
-           str.tostring(volRank, "#.#") + "x | Thresh " +
-           str.tostring(spreadCollapseRate, "#.#") + "%"
-         : "Fixed " + str.tostring(fixedCollapseRate, "#") + "%"
+    _volLabel = adaptiveCollapse ? str.tostring(atrPct, "#.##") + "% ATR | Rank " + str.tostring(volRank, "#.#") + "x | Thresh " + str.tostring(spreadCollapseRate, "#.#") + "%" : "Fixed " + str.tostring(fixedCollapseRate, "#") + "%"
     _volLCol = volRank > 1.3 ? color.orange : volRank < 0.7 ? color.aqua : color.gray
-    table.cell(tbl, 1, 7, _volLabel,
-         text_color=adaptiveCollapse ? _volLCol : color.gray, text_size=size.small)
-
+    table.cell(tbl, 0, 7, "Volatility", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 7, _volLabel, text_color=adaptiveCollapse ? _volLCol : color.gray, text_size=size.small)
     // Row 8 — T0
+    _rw = math.max(buyReclaimWindow, sellReclaimWindow)
+    _t0T = t0BullRaw ? "BUY (reclaim)" : t0BearRaw ? "SELL (failed)" : barsSinceSig <= _rw and lastSigDir != 0 ? "Watch " + str.tostring(_rw - barsSinceSig) + " bars" : "--"
+    _t0C = t0BullRaw ? color.lime : t0BearRaw ? color.red : barsSinceSig <= _rw ? color.yellow : color.gray
     table.cell(tbl, 0, 8, "T0 Reclaim", text_color=color.white, text_size=size.small)
-    _t0T = t0BullRaw ? "BUY (reclaim)" : t0BearRaw ? "SELL (failed)" :
-         barsSinceSig <= math.max(buyReclaimWindow, sellReclaimWindow) and lastSigDir != 0
-         ? "Watch " + str.tostring(math.max(buyReclaimWindow, sellReclaimWindow) - barsSinceSig) + " bars"
-         : "--"
-    _t0C = t0BullRaw ? color.lime : t0BearRaw ? color.red :
-         barsSinceSig <= math.max(buyReclaimWindow, sellReclaimWindow) ? color.yellow : color.gray
-    table.cell(tbl, 1, 8, useTier0 ? _t0T : "OFF",
-         text_color=useTier0 ? _t0C : color.gray, text_size=size.small)
-
+    table.cell(tbl, 1, 8, useTier0 ? _t0T : "OFF", text_color=useTier0 ? _t0C : color.gray, text_size=size.small)
     // Row 9 — T1
-    table.cell(tbl, 0, 9, "T1 Fan Break", text_color=color.white, text_size=size.small)
-    _t1T = t1BearRaw ? "SELL" : t1BullRaw ? "BUY" :
-         wasBullFan ? "Bull fan OK" : wasBearFan ? "Bear fan OK" : "No fan"
+    _t1T = t1BearRaw ? "SELL" : t1BullRaw ? "BUY" : wasBullFan ? "Bull fan OK" : wasBearFan ? "Bear fan OK" : "No fan"
     _t1C = t1BearRaw ? color.red : t1BullRaw ? color.lime : color.gray
-    table.cell(tbl, 1, 9, useTier1 ? _t1T : "OFF",
-         text_color=useTier1 ? _t1C : color.gray, text_size=size.small)
-
+    table.cell(tbl, 0, 9, "T1 Fan Break", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 9, useTier1 ? _t1T : "OFF", text_color=useTier1 ? _t1C : color.gray, text_size=size.small)
     // Row 10 — T2
-    table.cell(tbl, 0, 10, "T2 Price Cross", text_color=color.white, text_size=size.small)
-    _t2T = t2BearRaw ? "SELL" : t2BullRaw ? "BUY" :
-         close > shortGroup ? "Above" : "Below"
+    _t2T = t2BearRaw ? "SELL" : t2BullRaw ? "BUY" : close > shortGroup ? "Above" : "Below"
     _t2C = t2BearRaw ? color.red : t2BullRaw ? color.lime : color.gray
-    table.cell(tbl, 1, 10, useTier2 ? _t2T : "OFF",
-         text_color=useTier2 ? _t2C : color.gray, text_size=size.small)
-
+    table.cell(tbl, 0, 10, "T2 Price Cross", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 10, useTier2 ? _t2T : "OFF", text_color=useTier2 ? _t2C : color.gray, text_size=size.small)
     // Row 11 — T3
-    table.cell(tbl, 0, 11, "T3 Spread Coll", text_color=color.white, text_size=size.small)
     _t3Pct = isBullSpread ? bullCollapseRatio : bearCollapseRatio
     _t3Thr = str.tostring(spreadCollapseRate, "#.#")
-    _t3T = t3BearRaw ? "SELL " + str.tostring(_t3Pct, "#") + "%" :
-         t3BullRaw ? "BUY " + str.tostring(_t3Pct, "#") + "%" :
-         str.tostring(_t3Pct, "#") + "/" + _t3Thr + "%"
-    _t3C = t3BearRaw ? color.red : t3BullRaw ? color.lime :
-         _t3Pct > spreadCollapseRate * 0.6 ? color.yellow : color.gray
-    table.cell(tbl, 1, 11, useTier3 ? _t3T : "OFF",
-         text_color=useTier3 ? _t3C : color.gray, text_size=size.small)
-
+    _t3T = t3BearRaw ? "SELL " + str.tostring(_t3Pct, "#") + "%" : t3BullRaw ? "BUY " + str.tostring(_t3Pct, "#") + "%" : str.tostring(_t3Pct, "#") + "/" + _t3Thr + "%"
+    _t3C = t3BearRaw ? color.red : t3BullRaw ? color.lime : _t3Pct > spreadCollapseRate * 0.6 ? color.yellow : color.gray
+    table.cell(tbl, 0, 11, "T3 Spread Coll", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 11, useTier3 ? _t3T : "OFF", text_color=useTier3 ? _t3C : color.gray, text_size=size.small)
     // Row 12 — T4
-    table.cell(tbl, 0, 12, "T4 Full Cross", text_color=color.white, text_size=size.small)
-    _t4T = t4BearRaw ? "SELL" : t4BullRaw ? "BUY" :
-         shortGroup > longGroup
-         ? "Bull hold " + str.tostring(bullHoldCount)
-         : "Bear hold " + str.tostring(bearHoldCount)
+    _t4T = t4BearRaw ? "SELL" : t4BullRaw ? "BUY" : shortGroup > longGroup ? "Bull hold " + str.tostring(bullHoldCount) : "Bear hold " + str.tostring(bearHoldCount)
     _t4C = t4BearRaw ? color.red : t4BullRaw ? color.lime : color.gray
-    table.cell(tbl, 1, 12, useTier4 ? _t4T : "OFF",
-         text_color=useTier4 ? _t4C : color.gray, text_size=size.small)
-
+    table.cell(tbl, 0, 12, "T4 Full Cross", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 12, useTier4 ? _t4T : "OFF", text_color=useTier4 ? _t4C : color.gray, text_size=size.small)
     // Row 13 — T5
+    _t5T = t5BullRaw ? "BUY " + str.tostring(compRange, "#.#") + "%" : t5BearRaw ? "SELL " + str.tostring(compRange, "#.#") + "%" : isCompressed ? "Comp " + str.tostring(compCount) + "/" + str.tostring(compBars) : recentlyCompressed ? "Ready" : str.tostring(compRange, "#.#") + "% (>" + str.tostring(compThreshold, "#") + "%)"
+    _t5C = t5BullRaw ? color.lime : t5BearRaw ? color.red : isCompressed ? color.aqua : recentlyCompressed ? color.yellow : color.gray
     table.cell(tbl, 0, 13, "T5 Comp Brkout", text_color=color.white, text_size=size.small)
-    _t5T = t5BullRaw ? "BUY " + str.tostring(compRange, "#.#") + "%" :
-         t5BearRaw ? "SELL " + str.tostring(compRange, "#.#") + "%" :
-         isCompressed ? "Comp " + str.tostring(compCount) + "/" + str.tostring(compBars) :
-         recentlyCompressed ? "Ready" :
-         str.tostring(compRange, "#.#") + "% (>" + str.tostring(compThreshold, "#") + "%)"
-    _t5C = t5BullRaw ? color.lime : t5BearRaw ? color.red :
-         isCompressed ? color.aqua : recentlyCompressed ? color.yellow : color.gray
-    table.cell(tbl, 1, 13, useTier5 ? _t5T : "OFF",
-         text_color=useTier5 ? _t5C : color.gray, text_size=size.small)
-
+    table.cell(tbl, 1, 13, useTier5 ? _t5T : "OFF", text_color=useTier5 ? _t5C : color.gray, text_size=size.small)
     // Row 14 — T6
+    _t6T = t6BearRaw ? "BEAR DIV" : t6BullRaw ? "BULL DIV" : bearishDiv ? "Bear div (wait)" : bullishDiv ? "Bull div (wait)" : "--"
+    _t6C = t6BearRaw ? color.red : t6BullRaw ? color.lime : bearishDiv ? color.yellow : bullishDiv ? color.yellow : color.gray
     table.cell(tbl, 0, 14, "T6 Divergence", text_color=color.white, text_size=size.small)
-    _t6T = t6BearRaw ? "BEAR DIV" : t6BullRaw ? "BULL DIV" :
-         bearishDiv ? "Bear div (wait)" : bullishDiv ? "Bull div (wait)" : "--"
-    _t6C = t6BearRaw ? color.red : t6BullRaw ? color.lime :
-         bearishDiv ? color.yellow : bullishDiv ? color.yellow : color.gray
-    table.cell(tbl, 1, 14, useTier6 ? _t6T : "OFF",
-         text_color=useTier6 ? _t6C : color.gray, text_size=size.small)
-
+    table.cell(tbl, 1, 14, useTier6 ? _t6T : "OFF", text_color=useTier6 ? _t6C : color.gray, text_size=size.small)
     // Row 15 — T7
-    table.cell(tbl, 0, 15, "T7 Trail Stop", text_color=color.white, text_size=size.small)
-    _t7T = t7BearRaw ? "SELL (trail hit)" :
-         trailIsActive ? "Active @ " + str.tostring(trailStopLevel, "#.##") : "Inactive"
+    _t7T = t7BearRaw ? "SELL (trail hit)" : trailIsActive ? "Active @ " + str.tostring(trailStopLevel, "#.##") : "Inactive"
     _t7C = t7BearRaw ? color.red : trailIsActive ? color.aqua : color.gray
-    table.cell(tbl, 1, 15, useTier7 ? _t7T : "OFF",
-         text_color=useTier7 ? _t7C : color.gray, text_size=size.small)
-
+    table.cell(tbl, 0, 15, "T7 Trail Stop", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 15, useTier7 ? _t7T : "OFF", text_color=useTier7 ? _t7C : color.gray, text_size=size.small)
     // Row 16 — Sell Urgency
+    _suC = sellUrgency >= 4 ? color.red : sellUrgency >= 2 ? color.orange : sellUrgency >= 1 ? color.yellow : color.gray
+    _suT = str.tostring(sellUrgency) + " / 8 tiers (min " + str.tostring(minSellUrgency) + ")"
     table.cell(tbl, 0, 16, "Sell Urgency", text_color=color.white, text_size=size.small)
-    _suC = sellUrgency >= 4 ? color.red : sellUrgency >= 2 ? color.orange :
-         sellUrgency >= 1 ? color.yellow : color.gray
-    table.cell(tbl, 1, 16, str.tostring(sellUrgency) + " / 8 tiers (min " +
-         str.tostring(minSellUrgency) + ")",
-         text_color=_suC, text_size=size.small)
-
-    // Row 17 — Candle + Long Trend Gates
+    table.cell(tbl, 1, 16, _suT, text_color=_suC, text_size=size.small)
+    // Row 17 — Sell Gates
+    _candleGate = requireBearCandle ? "Candle:" + (bearishCandle ? "OK " : "BLOCK ") : ""
+    _trendGate = longTrendFilter ? "LongTrend:" + (longBullFan ? "BLOCK" : "OK") : ""
+    _gateT = _candleGate + _trendGate
+    _gateBlocked = (requireBearCandle and not bearishCandle) or (longTrendFilter and longBullFan)
+    _gateC = _gateBlocked ? color.orange : color.gray
     table.cell(tbl, 0, 17, "Sell Gates", text_color=color.white, text_size=size.small)
-    _gateT = (requireBearCandle ? "Candle:" + (bearishCandle ? "OK " : "BLOCK ") : "") +
-         (longTrendFilter ? "LongTrend:" + (longBullFan ? "BLOCK" : "OK") : "")
-    _gateC = (requireBearCandle and not bearishCandle) or (longTrendFilter and longBullFan)
-         ? color.orange : color.gray
-    table.cell(tbl, 1, 17, _gateT == "" ? "--" : _gateT,
-         text_color=_gateC, text_size=size.small)
-
+    table.cell(tbl, 1, 17, _gateT == "" ? "--" : _gateT, text_color=_gateC, text_size=size.small)
     // Row 18 — Next Expected Signal
-    table.cell(tbl, 0, 18, "Next Signal", text_color=color.white, text_size=size.small)
-    _nextT = signalToggle
-         ? (lastSignalDir == 1 ? "Waiting for SELL" :
-            lastSignalDir == -1 ? "Waiting for BUY" : "Either")
-         : "Any (cooldown)"
+    _nextT = signalToggle ? (lastSignalDir == 1 ? "Waiting for SELL" : lastSignalDir == -1 ? "Waiting for BUY" : "Either") : "Any (cooldown)"
     _nextC = lastSignalDir == 1 ? color.red : lastSignalDir == -1 ? color.lime : color.gray
+    table.cell(tbl, 0, 18, "Next Signal", text_color=color.white, text_size=size.small)
     table.cell(tbl, 1, 18, _nextT, text_color=_nextC, text_size=size.small)
-
     // Row 19 — Final Signal
-    _sigSt = finalBull ? "BUY SIGNAL" : finalBear ? "SELL SIGNAL" :
-         bullExpansion ? "Bull Trend" : bearExpansion ? "Bear Trend" : "No Signal"
-    _sigCo = finalBull ? color.lime : finalBear ? color.red :
-         bullExpansion ? color.new(color.green, 40) :
-         bearExpansion ? color.new(color.red, 40) : color.gray
-    _sigBg = finalBull ? color.new(color.lime, 80) :
-         finalBear ? color.new(color.red, 80) : na
+    _sigSt = finalBull ? "BUY SIGNAL" : finalBear ? "SELL SIGNAL" : bullExpansion ? "Bull Trend" : bearExpansion ? "Bear Trend" : "No Signal"
+    _sigCo = finalBull ? color.lime : finalBear ? color.red : bullExpansion ? color.new(color.green, 40) : bearExpansion ? color.new(color.red, 40) : color.gray
+    _sigBg = finalBull ? color.new(color.lime, 80) : finalBear ? color.new(color.red, 80) : na
     table.cell(tbl, 0, 19, "Signal", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 19, _sigSt, text_color=_sigCo, bgcolor=_sigBg,
-         text_size=size.small)
+    table.cell(tbl, 1, 19, _sigSt, text_color=_sigCo, bgcolor=_sigBg, text_size=size.small)
 
 
 // ╔═══════════════════════════════════════════════════════════════════════════╗
