@@ -1,5 +1,5 @@
 // ============================================================================
-// GMMA Trend Catcher — v8  (Sell-Priority Edition)
+// GMMA Trend Catcher — v8.1  (Sell-Priority Edition — Signal-Toggle Update)
 // ============================================================================
 // Signals GMMA expansion breakouts (bullish & bearish) using a TIERED
 // signal system.  Every filter is ASYMMETRIC: sell-side thresholds are
@@ -7,29 +7,36 @@
 //
 // CORE PHILOSOPHY
 //   "Missing a buy is acceptable — missing a sell is not."
+//   BUT: quality over quantity — one clean signal per direction.
 //
-// v8 CHANGES from v7
-//   1. Asymmetric Filters
-//      Confirmation mode, cooldown, minimum spread, and confirmation-bar
-//      count each have SEPARATE buy/sell settings.  Sell defaults are
-//      aggressive (None confirmation, 1-bar confirm, 0 min spread, 3-bar
-//      cooldown).
-//   2. Sell-Priority Mutual Exclusion
-//      When both BUY and SELL fire on the same bar, SELL always wins.
-//   3. Tier 6 — Momentum Divergence (RSI)
-//      Detects bearish divergence (price higher-high / RSI lower-high)
-//      across two rolling windows — the single best leading sell signal.
-//   4. Tier 7 — Trailing Stop (ATR-based)
-//      After a BUY signal, an ATR trailing stop is armed.  When price
-//      drops below the trailing level a mechanical SELL fires.  The
-//      trailing stop level is plotted on the chart.
-//   5. Sell signals are NEVER suppressed by same-direction deduplication
-//      when Sell-Priority Mode is enabled.
-//   6. Extended sell context: directional context survives TWO bars after
-//      a spread sign flip (v7 used one bar).
-//   7. Sell Urgency scoring: labels show how many tiers agree (e.g.
-//      "SELL [4/8]"), helping the trader gauge conviction.
-//   8. Optional bar coloring by net tier bias (green→red gradient).
+// v8.1 CHANGES (Signal-Toggle Update)
+//   1. Signal Toggle Mode (default ON)
+//      After a BUY fires, only a SELL can fire next (and vice versa).
+//      Eliminates repeated same-direction alerts.  The signal invalidates
+//      only when the opposite direction fires.
+//   2. Candle Direction Filter (default ON)
+//      Sell signals require a bearish candle (close < open).  Prevents
+//      sells on green candles.  T7 trailing stop is exempt.  Very high
+//      urgency (4+ tiers) overrides the filter.
+//   3. Long Group Trend Filter (default ON)
+//      When the long-period EMAs are in full bullish fan order
+//      (30>35>40>45>50>60 all rising), T1/T2/T3/T6 sell signals are
+//      suppressed — the long-term trend is still intact.  T0/T4/T5/T7
+//      still fire (they represent structural breaks).
+//   4. Minimum Urgency Gate (default: 2 for sell, 1 for buy)
+//      Sell signals require at least 2 tiers to agree before firing.
+//      Prevents single-tier noise from generating alerts.
+//   5. Toned-down sell defaults
+//      Min spread raised to 0.1%, cooldown raised to 10 bars (fallback
+//      when toggle mode is off).
+//
+// v8 FEATURES (retained)
+//   - Asymmetric buy/sell filters (confirmation, cooldown, spread, bars)
+//   - Sell-priority mutual exclusion (sell wins same-bar conflicts)
+//   - Tier 6: RSI momentum divergence
+//   - Tier 7: ATR trailing stop (plotted on chart)
+//   - Sell urgency scoring [N/8] on labels
+//   - Optional bar coloring by tier bias
 //
 // SIGNAL TIERS
 //   Tier 0 — Signal Reclaim / Failed Breakout   (asymmetric windows)
@@ -43,7 +50,7 @@
 // ============================================================================
 
 //@version=5
-indicator("GMMA Trend Catcher v8", shorttitle="GMMA TC v8", overlay=true,
+indicator("GMMA Trend Catcher v8.1", shorttitle="GMMA TC v8.1", overlay=true,
      max_labels_count=500)
 
 
@@ -78,13 +85,17 @@ useTier5 = input.bool(true,  "Tier 5 — Compression Breakout",              gro
 useTier6 = input.bool(true,  "Tier 6 — Momentum Divergence (RSI)",         group=grpTier)
 useTier7 = input.bool(true,  "Tier 7 — Trailing Stop (ATR)",               group=grpTier)
 
-// ─── SELL-PRIORITY MASTER TOGGLE ───────────────────────────────────────────
-grpPri = "Sell-Priority Mode"
-sellPriority = input.bool(true, "Enable Sell-Priority Mode",
+// ─── SIGNAL CONTROL ────────────────────────────────────────────────────────
+grpPri = "Signal Control"
+signalToggle = input.bool(true, "One Signal at a Time (toggle mode)",
      group=grpPri,
-     tooltip="When ON: sell signals bypass cooldown dedup, win mutual " +
-             "exclusion, and use relaxed filters.  Turn OFF for " +
-             "symmetric behaviour.")
+     tooltip="After a BUY fires, only a SELL can fire next (and vice " +
+             "versa).  The same direction is locked until the opposite " +
+             "signal fires.  Eliminates repeated alerts.")
+sellPriority = input.bool(true, "Sell-Priority Mode",
+     group=grpPri,
+     tooltip="When ON: sell wins mutual exclusion on same-bar conflicts " +
+             "and uses relaxed filters.  Turn OFF for symmetric behaviour.")
 
 // ─── BUY FILTERS (conservative) ────────────────────────────────────────────
 grpBuy = "Buy Filters (conservative)"
@@ -94,15 +105,30 @@ buyConfMode   = input.string("Either", "Buy Confirmation",
 buyConfirmBars   = input.int(2,     "Buy Confirm Bars",        minval=1, maxval=10,  group=grpBuy)
 buyMinSpreadPct  = input.float(0.3, "Buy Min Spread %",        minval=0.0, maxval=10.0, step=0.1, group=grpBuy)
 buyCooldown      = input.int(15,    "Buy Cooldown (bars)",      minval=1, maxval=200, group=grpBuy)
+minBuyUrgency    = input.int(1,     "Min Buy Urgency (tiers)", minval=1, maxval=7, group=grpBuy,
+     tooltip="Minimum number of buy tiers that must agree before a BUY fires")
 
-// ─── SELL FILTERS (aggressive) ─────────────────────────────────────────────
-grpSell = "Sell Filters (aggressive — never miss a sell)"
+// ─── SELL FILTERS (quality over quantity) ──────────────────────────────────
+grpSell = "Sell Filters (quality over quantity)"
 sellConfMode  = input.string("None", "Sell Confirmation",
      options=["Volume Only","Structure Break Only","Both Required","Either","None"],
      group=grpSell)
 sellConfirmBars  = input.int(1,     "Sell Confirm Bars",       minval=1, maxval=10,  group=grpSell)
-sellMinSpreadPct = input.float(0.0, "Sell Min Spread %",       minval=0.0, maxval=10.0, step=0.1, group=grpSell)
-sellCooldown     = input.int(3,     "Sell Cooldown (bars)",    minval=1, maxval=200, group=grpSell)
+sellMinSpreadPct = input.float(0.1, "Sell Min Spread %",       minval=0.0, maxval=10.0, step=0.1, group=grpSell)
+sellCooldown     = input.int(10,    "Sell Cooldown (bars)",    minval=1, maxval=200, group=grpSell,
+     tooltip="Only used when signal toggle mode is OFF")
+minSellUrgency   = input.int(2,     "Min Sell Urgency (tiers)", minval=1, maxval=8, group=grpSell,
+     tooltip="Minimum number of sell tiers that must agree before a " +
+             "SELL fires.  Prevents single-tier noise.")
+requireBearCandle = input.bool(true, "Require Bearish Candle for Sell",
+     group=grpSell,
+     tooltip="Sell signals only fire on bearish candles (close < open). " +
+             "T7 trailing stop is exempt.  Urgency 4+ overrides.")
+longTrendFilter   = input.bool(true, "Filter Sells in Strong Uptrends",
+     group=grpSell,
+     tooltip="When the long-group EMAs are in full bullish order, " +
+             "T1/T2/T3/T6 sell signals are suppressed — the long-term " +
+             "trend is still intact.  T0/T4/T5/T7 still fire.")
 
 // ─── TIER 0 TUNING ────────────────────────────────────────────────────────
 grpT0 = "Tier 0 — Signal Reclaim / Failed Breakout"
@@ -232,6 +258,9 @@ bullContext     = isBearSpread or wasBear1                        // for buy: wa
 bullFan = s1 >= s2 and s2 >= s3 and s3 >= s4 and s4 >= s5 and s5 >= s6
 bearFan = s1 <= s2 and s2 <= s3 and s3 <= s4 and s4 <= s5 and s5 <= s6
 
+longBullFan = l1 >= l2 and l2 >= l3 and l3 >= l4 and l4 >= l5 and l5 >= l6
+longBearFan = l1 <= l2 and l2 <= l3 and l3 <= l4 and l4 <= l5 and l5 <= l6
+
 
 // ╔═══════════════════════════════════════════════════════════════════════════╗
 // ║  VOLUME & STRUCTURE BREAK                                                ║
@@ -300,6 +329,7 @@ if bullFan
 t1BearRaw = useTier1 and wasBullFan and not bullFan
      and (sellPriority ? bearContextWide : bearContext)
      and absSpread >= sellMinSpreadPct
+     and not (longTrendFilter and longBullFan)
 t1BullRaw = useTier1 and wasBearFan and not bearFan
      and bullContext
      and absSpread >= buyMinSpreadPct
@@ -312,6 +342,7 @@ t1BullRaw = useTier1 and wasBearFan and not bearFan
 t2BearRaw = useTier2 and close < shortGroup and close[1] >= shortGroup[1]
      and (sellPriority ? bearContextWide : bearContext)
      and absSpread >= sellMinSpreadPct
+     and not (longTrendFilter and longBullFan)
 t2BullRaw = useTier2 and close > shortGroup and close[1] <= shortGroup[1]
      and bullContext
      and absSpread >= buyMinSpreadPct
@@ -337,6 +368,7 @@ spreadCollapseRate = adaptiveCollapse ? adaptiveRate : fixedCollapseRate
 t3BearRaw = useTier3
      and bullCollapseRatio >= spreadCollapseRate
      and peakBullSpread >= sellMinSpreadPct
+     and not (longTrendFilter and longBullFan)
 t3BullRaw = useTier3
      and bearCollapseRatio >= spreadCollapseRate
      and math.abs(troughBearSpread) >= buyMinSpreadPct
@@ -434,6 +466,7 @@ bullishDiv = lowNow < lowPrev and rsiLowNow > rsiLowPrev and rsiVal < rsiOBLevel
 // Additional gate: bearish div is stronger near overbought, but we don't
 // require it — catching the divergence early matters more for sells.
 t6BearRaw = useTier6 and bearishDiv and close < shortGroup
+     and not (longTrendFilter and longBullFan)
 t6BullRaw = useTier6 and bullishDiv and close > shortGroup
 
 
@@ -494,66 +527,7 @@ t0BearRaw = useTier0 and lastSigDir == 1
 
 
 // ╔═══════════════════════════════════════════════════════════════════════════╗
-// ║  AGGREGATE + SELL-PRIORITY DEDUPLICATION                                  ║
-// ╚═══════════════════════════════════════════════════════════════════════════╝
-
-anyBullRaw = (t0BullRaw or t1BullRaw or t2BullRaw or t3BullRaw
-     or t4BullRaw or t5BullRaw or t6BullRaw) and confBull
-anyBearRaw = (t0BearRaw or t1BearRaw or t2BearRaw or t3BearRaw
-     or t4BearRaw or t5BearRaw or t6BearRaw or t7BearRaw) and confBear
-
-var int lastSignalDir    = 0
-var int lastBullSigBar   = na
-var int lastBearSigBar   = na
-
-bullReady = na(lastBullSigBar) or (bar_index - lastBullSigBar) >= buyCooldown
-bearReady = na(lastBearSigBar) or (bar_index - lastBearSigBar) >= sellCooldown
-
-rawFinalBull = anyBullRaw and (lastSignalDir != 1  or bullReady)
-
-// v8: sell-priority mode bypasses cooldown dedup entirely for sells
-rawFinalBear = anyBearRaw and (sellPriority or lastSignalDir != -1 or bearReady)
-
-// v8: sell always wins mutual exclusion when sell-priority is on
-bothFire  = rawFinalBull and rawFinalBear
-finalBull = rawFinalBull and not (bothFire and (sellPriority or close < open))
-finalBear = rawFinalBear and not (bothFire and not sellPriority and close >= open)
-
-// Update Tier 0 tracking
-if finalBull or finalBear
-    lastSigBar   := bar_index
-    lastSigClose := close
-    lastSigDir   := finalBull ? 1 : -1
-
-if finalBull
-    lastSignalDir  := 1
-    lastBullSigBar := bar_index
-if finalBear
-    lastSignalDir  := -1
-    lastBearSigBar := bar_index
-
-// Reset after full crossover in opposite direction
-if rawBullCross and lastSignalDir == -1
-    lastSignalDir := 0
-if rawBearCross and lastSignalDir == 1
-    lastSignalDir := 0
-
-// Update Tier 7 trailing stop state AFTER final signals
-if finalBull and not trailIsActive
-    trailIsActive  := true
-    trailHighest   := high
-    trailStopLevel := high - trailATR * trailMultiplier
-if finalBear
-    trailIsActive  := false
-    trailHighest   := na
-    trailStopLevel := na
-
-plot(showTrailStop and trailIsActive ? trailStopLevel : na, "Trail Stop",
-     color.new(color.fuchsia, 20), 2, plot.style_stepline)
-
-
-// ╔═══════════════════════════════════════════════════════════════════════════╗
-// ║  URGENCY SCORING                                                         ║
+// ║  URGENCY SCORING  (computed before aggregation so it can gate signals)   ║
 // ╚═══════════════════════════════════════════════════════════════════════════╝
 
 sellUrgency = 0
@@ -574,6 +548,83 @@ buyUrgency += t3BullRaw ? 1 : 0
 buyUrgency += t4BullRaw ? 1 : 0
 buyUrgency += t5BullRaw ? 1 : 0
 buyUrgency += t6BullRaw ? 1 : 0
+
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║  AGGREGATE + SIGNAL TOGGLE + CANDLE FILTER                               ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+// Confirmation + urgency gate
+anyBullRaw = (t0BullRaw or t1BullRaw or t2BullRaw or t3BullRaw
+     or t4BullRaw or t5BullRaw or t6BullRaw)
+     and confBull and buyUrgency >= minBuyUrgency
+anyBearRaw = (t0BearRaw or t1BearRaw or t2BearRaw or t3BearRaw
+     or t4BearRaw or t5BearRaw or t6BearRaw or t7BearRaw)
+     and confBear and sellUrgency >= minSellUrgency
+
+// Candle direction filter for sells
+// T7 trailing stop is exempt (mechanical exit).
+// Very high urgency (4+ tiers) overrides — if that many tiers agree, act.
+bearishCandle   = close <= open
+candleOkForSell = not requireBearCandle or bearishCandle
+     or t7BearRaw or sellUrgency >= 4
+anyBearFiltered = anyBearRaw and candleOkForSell
+
+// Direction state
+var int lastSignalDir    = 0
+var int lastBullSigBar   = na
+var int lastBearSigBar   = na
+
+bullReady = na(lastBullSigBar) or (bar_index - lastBullSigBar) >= buyCooldown
+bearReady = na(lastBearSigBar) or (bar_index - lastBearSigBar) >= sellCooldown
+
+// Signal toggle: after a signal, only the OPPOSITE direction can fire next.
+// Cooldown is a fallback for when toggle mode is off.
+rawFinalBull = signalToggle
+     ? (anyBullRaw     and lastSignalDir != 1)
+     : (anyBullRaw     and (lastSignalDir != 1  or bullReady))
+rawFinalBear = signalToggle
+     ? (anyBearFiltered and lastSignalDir != -1)
+     : (anyBearFiltered and (sellPriority or lastSignalDir != -1 or bearReady))
+
+// Mutual exclusion: sell wins when sell-priority is on
+bothFire  = rawFinalBull and rawFinalBear
+finalBull = rawFinalBull and not (bothFire and (sellPriority or close < open))
+finalBear = rawFinalBear and not (bothFire and not sellPriority and close >= open)
+
+// Update Tier 0 tracking
+if finalBull or finalBear
+    lastSigBar   := bar_index
+    lastSigClose := close
+    lastSigDir   := finalBull ? 1 : -1
+
+if finalBull
+    lastSignalDir  := 1
+    lastBullSigBar := bar_index
+if finalBear
+    lastSignalDir  := -1
+    lastBearSigBar := bar_index
+
+// Cross-based direction reset (only when toggle mode is off —
+// in toggle mode, only an opposite signal can unlock the direction)
+if not signalToggle
+    if rawBullCross and lastSignalDir == -1
+        lastSignalDir := 0
+    if rawBearCross and lastSignalDir == 1
+        lastSignalDir := 0
+
+// Update Tier 7 trailing stop state AFTER final signals
+if finalBull and not trailIsActive
+    trailIsActive  := true
+    trailHighest   := high
+    trailStopLevel := high - trailATR * trailMultiplier
+if finalBear
+    trailIsActive  := false
+    trailHighest   := na
+    trailStopLevel := na
+
+plot(showTrailStop and trailIsActive ? trailStopLevel : na, "Trail Stop",
+     color.new(color.fuchsia, 20), 2, plot.style_stepline)
 
 
 // ╔═══════════════════════════════════════════════════════════════════════════╗
@@ -633,7 +684,9 @@ barcolor(showBarColor and netBias >=  3 ? color.new(color.lime,  0)  :
      na, title="Tier Bias Bars")
 
 // ─── Sell warning (pre-signal heads-up when 2+ tiers are bearish) ─────────
+// In toggle mode, only show warnings when we're in a LONG position (after BUY)
 sellWarning = sellUrgency >= 2 and not finalBear
+     and (not signalToggle or lastSignalDir != -1)
 plotshape(showLabels and sellWarning, "Sell Warning",
      shape.triangledown, location.abovebar,
      color.new(color.orange, 20), size=size.tiny)
@@ -682,7 +735,7 @@ if showEmaLabels and barstate.islast
 // ╚═══════════════════════════════════════════════════════════════════════════╝
 
 if showTable and barstate.islast
-    var table tbl = table.new(position.top_right, 2, 18,
+    var table tbl = table.new(position.top_right, 2, 20,
          border_width=1, border_color=color.gray,
          bgcolor=color.new(color.black, 10))
 
@@ -691,40 +744,42 @@ if showTable and barstate.islast
     table.cell(tbl, 1, 0, "Value",
          text_color=color.white, bgcolor=color.new(color.gray,50), text_size=size.small)
 
-    // Row 1 — Spread
-    table.cell(tbl, 0, 1, "Spread %", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 1, str.tostring(spreadPct, "#.##") + "%",
+    // Row 1 — Signal Mode + Position State
+    table.cell(tbl, 0, 1, "Signal Mode", text_color=color.white, text_size=size.small)
+    _modeT = signalToggle ? "TOGGLE" : "Cooldown"
+    _posT  = lastSignalDir == 1 ? " | LONG" : lastSignalDir == -1 ? " | SHORT" : " | Neutral"
+    _posC  = lastSignalDir == 1 ? color.lime : lastSignalDir == -1 ? color.red : color.gray
+    table.cell(tbl, 1, 1, _modeT + _posT, text_color=_posC, text_size=size.small)
+
+    // Row 2 — Spread
+    table.cell(tbl, 0, 2, "Spread %", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 2, str.tostring(spreadPct, "#.##") + "%",
          text_color=spreadPct > 0 ? color.lime : spreadPct < 0 ? color.red : color.gray,
          text_size=size.small)
 
-    // Row 2 — Direction
-    table.cell(tbl, 0, 2, "Direction", text_color=color.white, text_size=size.small)
+    // Row 3 — Direction
+    table.cell(tbl, 0, 3, "Direction", text_color=color.white, text_size=size.small)
     _dirText  = bullExpansion ? "BULL EXP" : bearExpansion ? "BEAR EXP" :
          isBullSpread ? "Bullish" : isBearSpread ? "Bearish" : "Flat"
     _dirColor = bullExpansion ? color.lime : bearExpansion ? color.red :
          isBullSpread ? color.new(color.green,40) :
          isBearSpread ? color.new(color.red,40) : color.gray
-    table.cell(tbl, 1, 2, _dirText, text_color=_dirColor, text_size=size.small)
+    table.cell(tbl, 1, 3, _dirText, text_color=_dirColor, text_size=size.small)
 
-    // Row 3 — Fan
-    table.cell(tbl, 0, 3, "Fan State", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 3,
-         bullFan ? "BULL FAN" : bearFan ? "BEAR FAN" : "BROKEN",
-         text_color=bullFan ? color.lime : bearFan ? color.red : color.yellow,
-         text_size=size.small)
+    // Row 4 — Fan State (short + long)
+    table.cell(tbl, 0, 4, "Fan State", text_color=color.white, text_size=size.small)
+    _fanShort = bullFan ? "S:BULL" : bearFan ? "S:BEAR" : "S:BROKEN"
+    _fanLong  = longBullFan ? " L:BULL" : longBearFan ? " L:BEAR" : " L:BROKEN"
+    _fanC     = longBullFan and bullFan ? color.lime :
+         longBearFan and bearFan ? color.red :
+         not bullFan and not bearFan ? color.yellow : color.orange
+    table.cell(tbl, 1, 4, _fanShort + _fanLong, text_color=_fanC, text_size=size.small)
 
-    // Row 4 — Volume
-    table.cell(tbl, 0, 4, "Volume", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 4,
+    // Row 5 — Volume
+    table.cell(tbl, 0, 5, "Volume", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 5,
          str.tostring(volRatio, "#.#") + "x avg",
          text_color=volOk ? color.lime : color.orange, text_size=size.small)
-
-    // Row 5 — Structure Break
-    table.cell(tbl, 0, 5, "Struct Break", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 5,
-         structBullBreak ? "BULL BK" : structBearBreak ? "BEAR BK" : "NO",
-         text_color=structBullBreak ? color.lime : structBearBreak ? color.red : color.gray,
-         text_size=size.small)
 
     // Row 6 — RSI
     table.cell(tbl, 0, 6, "RSI", text_color=color.white, text_size=size.small)
@@ -825,10 +880,29 @@ if showTable and barstate.islast
     table.cell(tbl, 0, 16, "Sell Urgency", text_color=color.white, text_size=size.small)
     _suC = sellUrgency >= 4 ? color.red : sellUrgency >= 2 ? color.orange :
          sellUrgency >= 1 ? color.yellow : color.gray
-    table.cell(tbl, 1, 16, str.tostring(sellUrgency) + " / 8 tiers",
+    table.cell(tbl, 1, 16, str.tostring(sellUrgency) + " / 8 tiers (min " +
+         str.tostring(minSellUrgency) + ")",
          text_color=_suC, text_size=size.small)
 
-    // Row 17 — Final Signal
+    // Row 17 — Candle + Long Trend Gates
+    table.cell(tbl, 0, 17, "Sell Gates", text_color=color.white, text_size=size.small)
+    _gateT = (requireBearCandle ? "Candle:" + (bearishCandle ? "OK " : "BLOCK ") : "") +
+         (longTrendFilter ? "LongTrend:" + (longBullFan ? "BLOCK" : "OK") : "")
+    _gateC = (requireBearCandle and not bearishCandle) or (longTrendFilter and longBullFan)
+         ? color.orange : color.gray
+    table.cell(tbl, 1, 17, _gateT == "" ? "--" : _gateT,
+         text_color=_gateC, text_size=size.small)
+
+    // Row 18 — Next Expected Signal
+    table.cell(tbl, 0, 18, "Next Signal", text_color=color.white, text_size=size.small)
+    _nextT = signalToggle
+         ? (lastSignalDir == 1 ? "Waiting for SELL" :
+            lastSignalDir == -1 ? "Waiting for BUY" : "Either")
+         : "Any (cooldown)"
+    _nextC = lastSignalDir == 1 ? color.red : lastSignalDir == -1 ? color.lime : color.gray
+    table.cell(tbl, 1, 18, _nextT, text_color=_nextC, text_size=size.small)
+
+    // Row 19 — Final Signal
     _sigSt = finalBull ? "BUY SIGNAL" : finalBear ? "SELL SIGNAL" :
          bullExpansion ? "Bull Trend" : bearExpansion ? "Bear Trend" : "No Signal"
     _sigCo = finalBull ? color.lime : finalBear ? color.red :
@@ -836,8 +910,8 @@ if showTable and barstate.islast
          bearExpansion ? color.new(color.red, 40) : color.gray
     _sigBg = finalBull ? color.new(color.lime, 80) :
          finalBear ? color.new(color.red, 80) : na
-    table.cell(tbl, 0, 17, "Signal", text_color=color.white, text_size=size.small)
-    table.cell(tbl, 1, 17, _sigSt, text_color=_sigCo, bgcolor=_sigBg,
+    table.cell(tbl, 0, 19, "Signal", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 19, _sigSt, text_color=_sigCo, bgcolor=_sigBg,
          text_size=size.small)
 
 
