@@ -1,66 +1,77 @@
 // ============================================================================
-// GMMA Compression Breakout Scanner — Enhanced with Sell Signals
+// GMMA Compression & Expansion Scanner — v2
 // ============================================================================
-// Detects stocks emerging from GMMA ribbon compression (consolidation)
-// in BOTH directions — bullish breakout AND bearish breakdown — with
-// post-breakout exit signals when the trend reverses or fails.
+// Detects TWO types of GMMA signals:
 //
-// SELL SIGNAL TYPES:
-//   1. BEARISH BREAKDOWN (BD): Mirror of bullish breakout. After
-//      compression, short EMAs cross below long EMAs + price closes
-//      below compression zone low + volume confirmation.
-//   2. TREND REVERSAL (TR): After a bullish breakout, the short group
-//      average crosses back below the long group average. The trend
-//      that started from the breakout is over — time to exit.
-//   3. BREAKOUT FAILURE (BF): After a bullish breakout, price drops
-//      back below the compression zone low. The breakout failed.
+//   A. COMPRESSION BREAKOUT / BREAKDOWN
+//      Stock consolidates (all 12 EMAs squeezed tight), then price
+//      explodes out of the range.  Original buy logic + bearish mirror.
+//
+//   B. EXPANSION START  (new in v2)
+//      Short group separates from long group with proper fan order —
+//      the GMMA ribbon is fanning out.  This catches peaks, reversals,
+//      and trend starts that happen WITHOUT prior compression.
+//      TSLA Dec 18 2024 peak → bearish expansion start → SELL.
+//      TSLA Jun 17 2024 run  → bullish expansion start → BUY.
+//
+// SELL SIGNALS:
+//   SELL EXP  — Bearish expansion start (short crosses below long + bear fan)
+//   SELL TR   — Trend reversal after a BUY (short avg crosses below long avg)
+//   SELL BF   — Breakout failure (price drops below compression low)
+//   SELL BD   — Bearish breakdown from compression
+//
+// BUY SIGNALS:
+//   BUY BK    — Bullish breakout from compression (original)
+//   BUY EXP   — Bullish expansion start (short crosses above long + bull fan)
 //
 // NOISE PREVENTION:
-//   - Signal toggle: after BUY, only SELL can fire (and vice versa).
-//   - During compression: no signals fire (neutral state).
-//   - Each signal type has its own enable/disable toggle.
-//   - "Too late" filter applies to both directions.
-//
-// ORIGINAL BUY LOGIC:
-//   Compression → short EMAs cross above long EMAs → price above
-//   compression high → volume confirmation → early-stage filter.
-//   Completely unchanged from the original script.
+//   - Signal toggle: after BUY only SELL can fire, after SELL only BUY.
+//   - No signals during compression (reset to neutral).
+//   - Expansion signals require confirmed crossover (held N bars).
+//   - Too-late filter on compression signals.
 // ============================================================================
 
 //@version=5
-indicator("GMMA Compression Breakout", shorttitle="GMMA BK", overlay=true, max_labels_count=200)
+indicator("GMMA Compression & Expansion", shorttitle="GMMA C&E", overlay=true, max_labels_count=200)
 
 // ─── INPUTS ────────────────────────────────────────────────────────────────
 grpComp = "Compression Detection"
-compLookback  = input.int(75, "Lookback Window (bars)", minval=20, maxval=200, group=grpComp, tooltip="How far back to check for compression zone")
-minCompBars   = input.int(15, "Min Compression Bars", minval=5, maxval=60, group=grpComp, tooltip="Minimum bars where all 12 EMAs were compressed")
-compThreshPct = input.float(4.0, "Compression Threshold %", minval=0.5, maxval=15.0, step=0.5, group=grpComp, tooltip="Max spread (highest EMA - lowest EMA) as % of price to count as compressed")
+compLookback  = input.int(75, "Lookback Window (bars)", minval=20, maxval=200, group=grpComp)
+minCompBars   = input.int(15, "Min Compression Bars", minval=5, maxval=60, group=grpComp)
+compThreshPct = input.float(4.0, "Compression Threshold %", minval=0.5, maxval=15.0, step=0.5, group=grpComp)
 
-grpBreak = "Breakout / Breakdown Conditions"
-volMultiplier = input.float(1.3, "Volume Multiplier", minval=1.0, maxval=5.0, step=0.1, group=grpBreak, tooltip="Signal bar volume must exceed this multiple of 20-bar avg")
-requireCross  = input.bool(true, "Require Fresh Cross", group=grpBreak, tooltip="Require EMAs to have crossed within last N bars")
+grpBreak = "Compression Breakout Conditions"
+volMultiplier = input.float(1.3, "Volume Multiplier", minval=1.0, maxval=5.0, step=0.1, group=grpBreak)
+requireCross  = input.bool(true, "Require Fresh Cross", group=grpBreak)
 crossWindow   = input.int(5, "Cross Window (bars)", minval=1, maxval=20, group=grpBreak)
 
-grpFilter = "Too-Late Filter"
-maxHH    = input.int(2, "Max Higher Highs (Buy)", minval=1, maxval=10, group=grpFilter, tooltip="Max higher highs allowed before buy is too late")
-maxLL    = input.int(2, "Max Lower Lows (Sell)", minval=1, maxval=10, group=grpFilter, tooltip="Max lower lows allowed before sell is too late")
+grpExp = "Expansion Detection"
+useBullExpansion = input.bool(true, "Bullish Expansion Start", group=grpExp, tooltip="BUY when short group crosses above long group with bullish fan forming. Catches trend starts without prior compression.")
+useBearExpansion = input.bool(true, "Bearish Expansion Start", group=grpExp, tooltip="SELL when short group crosses below long group with bearish fan forming. Catches peaks and reversals.")
+expConfirmBars   = input.int(2, "Expansion Confirm Bars", minval=1, maxval=10, group=grpExp, tooltip="Crossover must hold for this many bars before expansion signal fires")
+minExpSpreadPct  = input.float(0.3, "Min Expansion Spread %", minval=0.0, maxval=5.0, step=0.1, group=grpExp, tooltip="Minimum short-long spread to confirm expansion is real, not noise")
+
+grpFilter = "Too-Late Filter (compression signals only)"
+maxHH    = input.int(2, "Max Higher Highs (Buy)", minval=1, maxval=10, group=grpFilter)
+maxLL    = input.int(2, "Max Lower Lows (Sell)", minval=1, maxval=10, group=grpFilter)
 swingLen = input.int(5, "Swing Pivot Length", minval=2, maxval=20, group=grpFilter)
 
-grpSell = "Sell Signal Types"
-useTrendReversal  = input.bool(true, "Trend Reversal (short crosses below long)", group=grpSell, tooltip="After a BUY, fires SELL when the short group average crosses below the long group average")
-useBreakoutFail   = input.bool(true, "Breakout Failure (price below comp low)", group=grpSell, tooltip="After a BUY, fires SELL if price closes below the compression zone low")
-useBearBreakdown  = input.bool(true, "Bearish Breakdown (from compression)", group=grpSell, tooltip="Mirror of bullish breakout: compression then bearish expansion")
-minBarsAfterBuy   = input.int(3, "Min Bars After Buy for Exit", minval=1, maxval=20, group=grpSell, tooltip="Avoid whipsaw: trend reversal / breakout failure must wait this many bars after BUY")
+grpSell = "Post-Breakout Exit Signals"
+useTrendReversal = input.bool(true, "Trend Reversal (short crosses below long)", group=grpSell)
+useBreakoutFail  = input.bool(true, "Breakout Failure (price below comp low)", group=grpSell)
+useBearBreakdown = input.bool(true, "Bearish Breakdown (from compression)", group=grpSell)
+minBarsAfterBuy  = input.int(3, "Min Bars After Buy for Exit", minval=1, maxval=20, group=grpSell)
 
 grpVisual = "Display"
-showRibbon    = input.bool(true, "Show GMMA Ribbon", group=grpVisual)
-showTable     = input.bool(true, "Show Status Table", group=grpVisual)
-showLabels    = input.bool(true, "Show Signal Labels", group=grpVisual)
-showBuyLabels  = input.bool(true, "Show BUY Labels", group=grpVisual, tooltip="Toggle BUY labels on/off. Signal logic is unaffected.")
-showSellLabels = input.bool(true, "Show SELL Labels", group=grpVisual, tooltip="Toggle SELL labels on/off. Signal logic is unaffected.")
-showCompZone  = input.bool(true, "Highlight Compression Zone", group=grpVisual)
-showEmaLabels = input.bool(true, "Show EMA Period Labels", group=grpVisual)
-showSwingHH   = input.bool(true, "Show Swing HH/LL Markers", group=grpVisual)
+showRibbon     = input.bool(true, "Show GMMA Ribbon", group=grpVisual)
+showTable      = input.bool(true, "Show Status Table", group=grpVisual)
+showLabels     = input.bool(true, "Show Signal Labels", group=grpVisual)
+showBuyLabels  = input.bool(true, "Show BUY Labels", group=grpVisual)
+showSellLabels = input.bool(true, "Show SELL Labels", group=grpVisual)
+showCompZone   = input.bool(true, "Highlight Compression Zone", group=grpVisual)
+showExpBg      = input.bool(true, "Highlight Expansion Zones", group=grpVisual)
+showEmaLabels  = input.bool(true, "Show EMA Period Labels", group=grpVisual)
+showSwingHH    = input.bool(false, "Show Swing HH/LL Markers", group=grpVisual)
 
 // ─── GMMA EMAs ─────────────────────────────────────────────────────────────
 ema3  = ta.ema(close, 3)
@@ -92,9 +103,19 @@ plot(showRibbon ? ema45 : na, "EMA 45", color=longCol, linewidth=1)
 plot(showRibbon ? ema50 : na, "EMA 50", color=longCol, linewidth=1)
 plot(showRibbon ? ema60 : na, "EMA 60", color=longCol, linewidth=1)
 
-// ─── GROUP AVERAGES ────────────────────────────────────────────────────────
+// ─── GROUP AVERAGES & SPREAD ───────────────────────────────────────────────
 shortAvg = (ema3 + ema5 + ema8 + ema10 + ema12 + ema15) / 6.0
 longAvg  = (ema30 + ema35 + ema40 + ema45 + ema50 + ema60) / 6.0
+spreadPct = (shortAvg - longAvg) / close * 100.0
+absSpread = math.abs(spreadPct)
+
+// Short fan order (at least fastest 3 EMAs)
+shortBullFan = ema3 >= ema5 and ema5 >= ema8
+shortBearFan = ema3 <= ema5 and ema5 <= ema8
+
+// Full short fan order (all 6)
+fullBullFan = ema3 >= ema5 and ema5 >= ema8 and ema8 >= ema10 and ema10 >= ema12 and ema12 >= ema15
+fullBearFan = ema3 <= ema5 and ema5 <= ema8 and ema8 <= ema10 and ema10 <= ema12 and ema12 <= ema15
 
 // ─── COMPRESSION DETECTION ─────────────────────────────────────────────────
 f_maxEma() =>
@@ -128,7 +149,35 @@ if not na(compEndBar) and bar_index - compEndBar > compLookback
     compLow    := na
     compEndBar := na
 
-// ─── BULLISH BREAKOUT CONDITIONS (unchanged) ───────────────────────────────
+// ─── EXPANSION DETECTION (v2 — independent of compression) ─────────────────
+// Detects when the short group separates from the long group with proper
+// fan order. This catches trend starts, peaks, and reversals that happen
+// without prior compression.
+
+bullGroupCross = ta.crossover(shortAvg, longAvg)
+bearGroupCross = ta.crossunder(shortAvg, longAvg)
+
+var int bullCrossHold = 0
+var int bearCrossHold = 0
+
+if bullGroupCross
+    bullCrossHold := 1
+else if bullCrossHold > 0 and shortAvg > longAvg
+    bullCrossHold += 1
+else if shortAvg <= longAvg
+    bullCrossHold := 0
+
+if bearGroupCross
+    bearCrossHold := 1
+else if bearCrossHold > 0 and shortAvg < longAvg
+    bearCrossHold += 1
+else if shortAvg >= longAvg
+    bearCrossHold := 0
+
+bullExpStartRaw = useBullExpansion and bullCrossHold == expConfirmBars and shortBullFan and absSpread >= minExpSpreadPct and not isCompressed
+bearExpStartRaw = useBearExpansion and bearCrossHold == expConfirmBars and shortBearFan and absSpread >= minExpSpreadPct and not isCompressed
+
+// ─── COMPRESSION BREAKOUT CONDITIONS ───────────────────────────────────────
 shortAboveLong = ema3 > ema45 and ema3 > ema50 and ema3 > ema60 and ema5 > ema45 and ema5 > ema50 and ema5 > ema60 and ema8 > ema45 and ema8 > ema50 and ema8 > ema60
 
 freshBullCross = false
@@ -138,11 +187,10 @@ for i = 0 to crossWindow - 1
 
 bullCrossOk    = requireCross ? freshBullCross : true
 priceAboveComp = not na(compHigh) ? close > compHigh : false
-
 avgVol = ta.sma(volume, 20)
 volOk  = volume >= avgVol * volMultiplier
 
-// ─── BEARISH BREAKDOWN CONDITIONS (mirror) ─────────────────────────────────
+// Bearish breakdown from compression (mirror)
 shortBelowLong = ema3 < ema45 and ema3 < ema50 and ema3 < ema60 and ema5 < ema45 and ema5 < ema50 and ema5 < ema60 and ema8 < ema45 and ema8 < ema50 and ema8 < ema60
 
 freshBearCross = false
@@ -186,47 +234,50 @@ tooLateBull = hhCount >= maxHH
 tooLateBear = llCount >= maxLL
 
 // ─── SIGNAL STATE MACHINE ──────────────────────────────────────────────────
-// 0=neutral (either can fire), 1=long (only sell next), -1=short (only buy next)
 var int lastSigDir = 0
 var int lastSigBar = na
 
-// Reset to neutral when new compression begins
 if isCompressed and not isCompressed[1]
     lastSigDir := 0
     lastSigBar := na
 
 barsSinceSig = na(lastSigBar) ? 999 : (bar_index - lastSigBar)
 
-// ─── BULLISH BREAKOUT SIGNAL ───────────────────────────────────────────────
-bullBreakoutRaw = hadCompression and shortAboveLong and bullCrossOk and priceAboveComp and volOk and not tooLateBull
-finalBuy = bullBreakoutRaw and lastSigDir != 1
+// ─── BUY SIGNALS ───────────────────────────────────────────────────────────
+// BK: compression breakout (original)
+bullCompBreakout = hadCompression and shortAboveLong and bullCrossOk and priceAboveComp and volOk and not tooLateBull
 
-// ─── BEARISH BREAKDOWN SIGNAL ──────────────────────────────────────────────
-bearBreakdownRaw = useBearBreakdown and hadCompression and shortBelowLong and bearCrossOk and priceBelowComp and volOk and not tooLateBear
-finalBearBreakdown = bearBreakdownRaw and lastSigDir != -1
+// EXP: bullish expansion start (new — no compression required)
+// Already computed as bullExpStartRaw
 
-// ─── TREND REVERSAL SELL (after buy, short crosses below long) ─────────────
+finalBuy = (bullCompBreakout or bullExpStartRaw) and lastSigDir != 1
+buyType = bullCompBreakout ? "BK" : "EXP"
+
+// ─── SELL SIGNALS ──────────────────────────────────────────────────────────
+// BD: bearish breakdown from compression
+bearCompBreakdown = useBearBreakdown and hadCompression and shortBelowLong and bearCrossOk and priceBelowComp and volOk and not tooLateBear
+
+// EXP: bearish expansion start (new — catches peaks/reversals)
+// Already computed as bearExpStartRaw
+
+// TR: trend reversal after a BUY
 groupCrossDown = ta.crossunder(shortAvg, longAvg)
 trendReversalRaw = useTrendReversal and lastSigDir == 1 and barsSinceSig >= minBarsAfterBuy and groupCrossDown
-finalTrendReversal = trendReversalRaw
 
-// ─── BREAKOUT FAILURE SELL (after buy, price below comp low) ───────────────
+// BF: breakout failure after a BUY
 breakoutFailRaw = useBreakoutFail and lastSigDir == 1 and barsSinceSig >= minBarsAfterBuy and not na(compLow) and close < compLow
-finalBreakoutFail = breakoutFailRaw and not finalTrendReversal
 
-// ─── COMBINE SELL SIGNALS ──────────────────────────────────────────────────
-finalSell = (finalBearBreakdown or finalTrendReversal or finalBreakoutFail) and lastSigDir != -1
+anySellRaw = bearCompBreakdown or bearExpStartRaw or trendReversalRaw or breakoutFailRaw
+finalSell = anySellRaw and lastSigDir != -1
+sellType = trendReversalRaw ? "TR" : bearExpStartRaw ? "EXP" : breakoutFailRaw ? "BF" : bearCompBreakdown ? "BD" : ""
 
-// Mutual exclusion: if both fire on same bar, bearish candle → sell wins
+// ─── MUTUAL EXCLUSION ──────────────────────────────────────────────────────
 bothFire = finalBuy and finalSell
 if bothFire
     if close < open
         finalBuy := false
     else
         finalSell := false
-
-// Determine sell type for labels
-sellType = finalTrendReversal ? "TR" : finalBreakoutFail ? "BF" : finalBearBreakdown ? "BD" : ""
 
 // ─── UPDATE STATE ──────────────────────────────────────────────────────────
 if finalBuy
@@ -236,25 +287,28 @@ if finalSell
     lastSigDir := -1
     lastSigBar := bar_index
 
+// ─── EXPANSION STATE (for background coloring) ─────────────────────────────
+bullExpansion = shortAvg > longAvg and fullBullFan and absSpread >= minExpSpreadPct
+bearExpansion = shortAvg < longAvg and fullBearFan and absSpread >= minExpSpreadPct
+
 // ─── VISUALS ───────────────────────────────────────────────────────────────
 bgcolor(showCompZone and isCompressed ? color.new(color.gray, 85) : na, title="Compression Zone")
+bgcolor(showExpBg and bullExpansion and not isCompressed ? color.new(color.green, 92) : na, title="Bull Expansion")
+bgcolor(showExpBg and bearExpansion and not isCompressed ? color.new(color.red, 92) : na, title="Bear Expansion")
 
 if showLabels and showBuyLabels and finalBuy
-    label.new(bar_index, low, "BK\n" + str.tostring(hhCount) + " HH", style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small, tooltip="Bullish breakout from compression")
+    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Type: " + buyType
+    label.new(bar_index, low, "BUY\n" + buyType, style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small, tooltip=_tip)
 
 if showLabels and showSellLabels and finalSell
-    _sellText = "SELL\n" + sellType
-    _sellColor = finalBreakoutFail ? color.maroon : color.red
-    label.new(bar_index, high, _sellText, style=label.style_label_down, color=_sellColor, textcolor=color.white, size=size.small, tooltip=sellType == "TR" ? "Trend reversal: short group crossed below long" : sellType == "BF" ? "Breakout failure: price below compression low" : "Bearish breakdown from compression")
+    _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Type: " + sellType
+    _col = sellType == "BF" ? color.maroon : color.red
+    label.new(bar_index, high, "SELL\n" + sellType, style=label.style_label_down, color=_col, textcolor=color.white, size=size.small, tooltip=_tip)
 
 // Too-late labels
 tooLateBullSig = hadCompression and shortAboveLong and bullCrossOk and priceAboveComp and volOk and tooLateBull and lastSigDir != 1
 if showLabels and showBuyLabels and tooLateBullSig and not tooLateBullSig[1]
     label.new(bar_index, high, "LATE\n" + str.tostring(hhCount) + " HH", style=label.style_label_down, color=color.new(color.red, 30), textcolor=color.white, size=size.tiny)
-
-tooLateBearSig = useBearBreakdown and hadCompression and shortBelowLong and bearCrossOk and priceBelowComp and volOk and tooLateBear and lastSigDir != -1
-if showLabels and showSellLabels and tooLateBearSig and not tooLateBearSig[1]
-    label.new(bar_index, low, "LATE\n" + str.tostring(llCount) + " LL", style=label.style_label_up, color=color.new(color.orange, 30), textcolor=color.black, size=size.tiny)
 
 // Swing markers
 if showSwingHH and not na(swingHigh) and not na(lastSwingHigh) and swingHigh > lastSwingHigh[1]
@@ -280,44 +334,52 @@ if showEmaLabels and barstate.islast
 
 // ─── STATUS TABLE ──────────────────────────────────────────────────────────
 if showTable and barstate.islast
-    var table t = table.new(position.top_right, 2, 9, border_width=1, border_color=color.gray, bgcolor=color.new(color.black, 10))
+    var table t = table.new(position.top_right, 2, 10, border_width=1, border_color=color.gray, bgcolor=color.new(color.black, 10))
     table.cell(t, 0, 0, "Metric", text_color=color.white, bgcolor=color.new(color.gray, 50), text_size=size.small)
     table.cell(t, 1, 0, "Value", text_color=color.white, bgcolor=color.new(color.gray, 50), text_size=size.small)
     table.cell(t, 0, 1, "EMA Spread %", text_color=color.white, text_size=size.small)
     table.cell(t, 1, 1, str.tostring(emaSpreadPct, "#.##") + "%", text_color=emaSpreadPct <= compThreshPct ? color.lime : color.red, text_size=size.small)
-    table.cell(t, 0, 2, "Compressed", text_color=color.white, text_size=size.small)
-    table.cell(t, 1, 2, isCompressed ? "YES" : "NO", text_color=isCompressed ? color.lime : color.red, text_size=size.small)
-    table.cell(t, 0, 3, "Comp Bars", text_color=color.white, text_size=size.small)
-    table.cell(t, 1, 3, str.tostring(compBarCount) + " / " + str.tostring(minCompBars), text_color=compBarCount >= minCompBars ? color.lime : color.orange, text_size=size.small)
-    table.cell(t, 0, 4, "Short vs Long", text_color=color.white, text_size=size.small)
-    _svl = shortAboveLong ? "ABOVE" : shortBelowLong ? "BELOW" : "MIXED"
-    _svlC = shortAboveLong ? color.lime : shortBelowLong ? color.red : color.gray
-    table.cell(t, 1, 4, _svl, text_color=_svlC, text_size=size.small)
-    table.cell(t, 0, 5, "HH / LL", text_color=color.white, text_size=size.small)
-    table.cell(t, 1, 5, str.tostring(hhCount) + " HH / " + str.tostring(llCount) + " LL", text_color=color.gray, text_size=size.small)
-    table.cell(t, 0, 6, "Position", text_color=color.white, text_size=size.small)
+    table.cell(t, 0, 2, "Group Spread %", text_color=color.white, text_size=size.small)
+    _grpC = spreadPct > 0 ? color.lime : spreadPct < 0 ? color.red : color.gray
+    table.cell(t, 1, 2, str.tostring(spreadPct, "#.##") + "%", text_color=_grpC, text_size=size.small)
+    table.cell(t, 0, 3, "State", text_color=color.white, text_size=size.small)
+    _stT = isCompressed ? "COMPRESSED" : bullExpansion ? "BULL EXPANSION" : bearExpansion ? "BEAR EXPANSION" : "TRANSITION"
+    _stC = isCompressed ? color.gray : bullExpansion ? color.lime : bearExpansion ? color.red : color.yellow
+    table.cell(t, 1, 3, _stT, text_color=_stC, text_size=size.small)
+    table.cell(t, 0, 4, "Short Fan", text_color=color.white, text_size=size.small)
+    _fanT = fullBullFan ? "BULL" : fullBearFan ? "BEAR" : shortBullFan ? "Bull (partial)" : shortBearFan ? "Bear (partial)" : "BROKEN"
+    _fanC = fullBullFan ? color.lime : fullBearFan ? color.red : shortBullFan or shortBearFan ? color.yellow : color.gray
+    table.cell(t, 1, 4, _fanT, text_color=_fanC, text_size=size.small)
+    table.cell(t, 0, 5, "Comp Bars", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 5, str.tostring(compBarCount) + " / " + str.tostring(minCompBars), text_color=compBarCount >= minCompBars ? color.lime : color.orange, text_size=size.small)
+    table.cell(t, 0, 6, "Cross Hold", text_color=color.white, text_size=size.small)
+    _chT = bullCrossHold > 0 ? "Bull " + str.tostring(bullCrossHold) + "/" + str.tostring(expConfirmBars) : bearCrossHold > 0 ? "Bear " + str.tostring(bearCrossHold) + "/" + str.tostring(expConfirmBars) : "--"
+    _chC = bullCrossHold >= expConfirmBars ? color.lime : bearCrossHold >= expConfirmBars ? color.red : color.gray
+    table.cell(t, 1, 6, _chT, text_color=_chC, text_size=size.small)
+    table.cell(t, 0, 7, "Position", text_color=color.white, text_size=size.small)
     _posT = lastSigDir == 1 ? "LONG" : lastSigDir == -1 ? "SHORT" : "Neutral"
     _posC = lastSigDir == 1 ? color.lime : lastSigDir == -1 ? color.red : color.gray
-    table.cell(t, 1, 6, _posT, text_color=_posC, text_size=size.small)
-    table.cell(t, 0, 7, "Next Signal", text_color=color.white, text_size=size.small)
-    _nextT = lastSigDir == 1 ? "Waiting SELL" : lastSigDir == -1 ? "Waiting BUY" : "Either"
-    _nextC = lastSigDir == 1 ? color.red : lastSigDir == -1 ? color.lime : color.gray
-    table.cell(t, 1, 7, _nextT, text_color=_nextC, text_size=size.small)
-    _sigSt = finalBuy ? "BUY BREAKOUT" : finalSell ? "SELL (" + sellType + ")" : tooLateBull ? "TOO LATE (Bull)" : tooLateBear ? "TOO LATE (Bear)" : hadCompression ? "WATCHING" : "NO SIGNAL"
-    _sigCo = finalBuy ? color.lime : finalSell ? color.red : tooLateBull or tooLateBear ? color.orange : hadCompression ? color.yellow : color.gray
+    table.cell(t, 1, 7, _posT, text_color=_posC, text_size=size.small)
+    table.cell(t, 0, 8, "Next Signal", text_color=color.white, text_size=size.small)
+    _nxT = lastSigDir == 1 ? "Waiting SELL" : lastSigDir == -1 ? "Waiting BUY" : "Either"
+    _nxC = lastSigDir == 1 ? color.red : lastSigDir == -1 ? color.lime : color.gray
+    table.cell(t, 1, 8, _nxT, text_color=_nxC, text_size=size.small)
+    _sigSt = finalBuy ? "BUY (" + buyType + ")" : finalSell ? "SELL (" + sellType + ")" : bullExpansion ? "Bull Trend" : bearExpansion ? "Bear Trend" : isCompressed ? "Consolidating" : "No Signal"
+    _sigCo = finalBuy ? color.lime : finalSell ? color.red : bullExpansion ? color.new(color.green, 40) : bearExpansion ? color.new(color.red, 40) : color.gray
     _sigBg = finalBuy ? color.new(color.lime, 80) : finalSell ? color.new(color.red, 80) : na
-    table.cell(t, 0, 8, "Signal", text_color=color.white, text_size=size.small)
-    table.cell(t, 1, 8, _sigSt, text_color=_sigCo, bgcolor=_sigBg, text_size=size.small)
+    table.cell(t, 0, 9, "Signal", text_color=color.white, text_size=size.small)
+    table.cell(t, 1, 9, _sigSt, text_color=_sigCo, bgcolor=_sigBg, text_size=size.small)
 
 // ─── HIDDEN PLOTS ──────────────────────────────────────────────────────────
 plot(finalBuy ? 1 : 0, "Buy Signal", display=display.none)
 plot(finalSell ? 1 : 0, "Sell Signal", display=display.none)
+plot(spreadPct, "Group Spread Pct", display=display.none)
 plot(emaSpreadPct, "EMA Spread Pct", display=display.none)
 plot(compBarCount * 1.0, "Comp Bar Count", display=display.none)
 plot(hhCount * 1.0, "HH Count", display=display.none)
 plot(llCount * 1.0, "LL Count", display=display.none)
 
 // ─── ALERTS ────────────────────────────────────────────────────────────────
-alertcondition(finalBuy, title="GMMA Compression Breakout (BUY)", message='{{ticker}} — GMMA Bullish Breakout! HH: {{plot("HH Count")}}. Spread: {{plot("EMA Spread Pct")}}%.')
-alertcondition(finalSell, title="GMMA Compression Sell", message='{{ticker}} — GMMA SELL signal! LL: {{plot("LL Count")}}. Spread: {{plot("EMA Spread Pct")}}%.')
-alertcondition(finalBuy or finalSell, title="GMMA Any Signal", message='{{ticker}} — GMMA signal fired. Spread: {{plot("EMA Spread Pct")}}%.')
+alertcondition(finalBuy, title="GMMA BUY Signal", message='{{ticker}} — GMMA BUY! Spread: {{plot("Group Spread Pct")}}%.')
+alertcondition(finalSell, title="GMMA SELL Signal", message='{{ticker}} — GMMA SELL! Spread: {{plot("Group Spread Pct")}}%.')
+alertcondition(finalBuy or finalSell, title="GMMA Any Signal", message='{{ticker}} — GMMA signal! Spread: {{plot("Group Spread Pct")}}%.')
