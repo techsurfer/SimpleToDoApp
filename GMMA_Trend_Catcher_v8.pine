@@ -180,7 +180,9 @@ breakMarginPct = input.float(0.1, "Break Margin %",        minval=0.0, maxval=2.
 grpDisp = "Display"
 showRibbon      = input.bool(true,  "Show GMMA Ribbon",                    group=grpDisp)
 showGroupAvg    = input.bool(false, "Show Group Averages",                  group=grpDisp)
-showLabels      = input.bool(true,  "Show Buy / Sell Labels",              group=grpDisp)
+showLabels      = input.bool(true,  "Show Signal Labels",                  group=grpDisp)
+showBuyLabels   = input.bool(true,  "Show BUY Labels",                     group=grpDisp, tooltip="Toggle BUY labels on/off. Signal logic is unaffected — only the visual label is hidden.")
+showSellLabels  = input.bool(true,  "Show SELL Labels",                    group=grpDisp, tooltip="Toggle SELL labels on/off. Signal logic is unaffected — only the visual label is hidden.")
 showEmaLabels   = input.bool(true,  "Show EMA Period Labels (right edge)", group=grpDisp)
 showTable       = input.bool(true,  "Show Status Table",                    group=grpDisp)
 showExpansionBg = input.bool(true,  "Highlight Expansion Zones",            group=grpDisp)
@@ -554,21 +556,23 @@ buyUrgency += t6BullRaw ? 1 : 0
 // ║  AGGREGATE + SIGNAL TOGGLE + CANDLE FILTER                               ║
 // ╚═══════════════════════════════════════════════════════════════════════════╝
 
-// Confirmation + urgency gate
-anyBullRaw = (t0BullRaw or t1BullRaw or t2BullRaw or t3BullRaw
-     or t4BullRaw or t5BullRaw or t6BullRaw)
-     and confBull and buyUrgency >= minBuyUrgency
-anyBearRaw = (t0BearRaw or t1BearRaw or t2BearRaw or t3BearRaw
-     or t4BearRaw or t5BearRaw or t6BearRaw or t7BearRaw)
-     and confBear and sellUrgency >= minSellUrgency
+// Split tiers into early-warning (T1/T2/T3/T6) vs structural (T0/T4/T5/T7).
+// Structural signals bypass urgency gate and candle filter — they are
+// definitive on their own (full crossover, trailing stop, compression
+// breakout, signal reclaim).
+earlyBullRaw  = (t1BullRaw or t2BullRaw or t3BullRaw or t6BullRaw) and confBull
+structBullRaw = (t0BullRaw or t4BullRaw or t5BullRaw) and confBull
+earlyBearRaw  = (t1BearRaw or t2BearRaw or t3BearRaw or t6BearRaw) and confBear
+structBearRaw = (t0BearRaw or t4BearRaw or t5BearRaw or t7BearRaw) and confBear
 
-// Candle direction filter for sells
-// T7 trailing stop is exempt (mechanical exit).
-// Very high urgency (4+ tiers) overrides — if that many tiers agree, act.
+// Candle direction filter (only applies to early-warning sells)
 bearishCandle   = close <= open
-candleOkForSell = not requireBearCandle or bearishCandle
-     or t7BearRaw or sellUrgency >= 4
-anyBearFiltered = anyBearRaw and candleOkForSell
+candleOkForSell = not requireBearCandle or bearishCandle or sellUrgency >= 4
+
+// Early-warning path: needs urgency gate + candle filter
+// Structural path: fires on its own authority
+anyBullRaw = (earlyBullRaw and buyUrgency >= minBuyUrgency) or structBullRaw
+anyBearFiltered = (earlyBearRaw and sellUrgency >= minSellUrgency and candleOkForSell) or structBearRaw
 
 // Direction state
 var int lastSignalDir    = 0
@@ -687,17 +691,17 @@ barcolor(showBarColor and netBias >=  3 ? color.new(color.lime,  0)  :
 // In toggle mode, only show warnings when we're in a LONG position (after BUY)
 sellWarning = sellUrgency >= 2 and not finalBear
      and (not signalToggle or lastSignalDir != -1)
-plotshape(showLabels and sellWarning, "Sell Warning",
+plotshape(showLabels and showSellLabels and sellWarning, "Sell Warning",
      shape.triangledown, location.abovebar,
      color.new(color.orange, 20), size=size.tiny)
 
 // ─── BUY / SELL labels with urgency ────────────────────────────────────────
-if showLabels and finalBull
+if showLabels and showBuyLabels and finalBull
     _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " + str.tostring(volRatio, "#.#") + "x | RSI: " + str.tostring(rsiVal, "#.#")
     _txt = "BUY [" + str.tostring(buyUrgency) + "/7]\n" + f_tierTagBull()
     label.new(bar_index, low, _txt, style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small, tooltip=_tip)
 
-if showLabels and finalBear
+if showLabels and showSellLabels and finalBear
     _tip = "Spread: " + str.tostring(spreadPct, "#.##") + "% | Vol: " + str.tostring(volRatio, "#.#") + "x | RSI: " + str.tostring(rsiVal, "#.#")
     _urgColor = sellUrgency >= 4 ? color.maroon : sellUrgency >= 2 ? color.red : color.new(color.red, 30)
     _txt = "SELL [" + str.tostring(sellUrgency) + "/8]\n" + f_tierTagBear()
